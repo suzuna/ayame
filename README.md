@@ -1,0 +1,194 @@
+# ayame
+
+Feeds as code, read in your favorite RSS app.
+
+A headless, self-hosted RSS reader that provides only the Fever API. There is no web UI at all: use your favorite RSS app, as long as it supports the Fever API.
+
+All your subscriptions live in one YAML file, which you can keep in git.
+
+"ayame" is Japanese for iris, a flower named after Iris, the messenger goddess.
+
+## Why
+
+Most RSS apps make subscribing a single tap, and unsubscribing a chore: open the feed, find the menu, confirm, repeat. Feeds you added on a whim pile up unread, and the app becomes something you avoid opening.
+
+ayame keeps your subscriptions in one YAML file instead. Pruning ten feeds is deleting ten lines. Keep the file in git if you like, and every change becomes a commit you can review or revert.
+
+ayame is only a backend: it fetches your feeds and serves them to the app you already like, with no web UI of its own. Switch apps anytime; your subscriptions stay where they are.
+
+## Features
+
+- Dynamic OPML subscriptions, with exclusions
+- Keyword rules to mark items as read or hide them
+- OPML import and export
+
+Built with Python, SQLite and Docker. It runs as a single container with a single database file.
+
+## Limitations
+
+- Feeds cannot be added or removed from your RSS app: edit the YAML file and restart
+- Requires an RSS app that supports the Fever API (no Google Reader API)
+- Single user only
+
+## Getting started
+
+Create the `config` directory with two files: `config.yaml` for settings and `feeds.yaml` for your subscriptions. Then add your feeds to `feeds.yaml`:
+
+```sh
+mkdir config
+cp config.example.yaml config/config.yaml
+cp feeds.example.yaml config/feeds.yaml
+```
+
+Credentials are passed as environment variables, so neither file holds secrets. Put them in a `.env` file next to `compose.yaml` (or export them in your shell):
+
+```sh
+AYAME_EMAIL=you@example.com
+AYAME_PASSWORD=change-me
+```
+
+Then start it:
+
+```sh
+docker compose up -d --build
+```
+
+Restart after changing either file.
+
+```sh
+docker compose restart
+```
+
+Fever API authentication only sends an MD5 of your email and password on every request. If you expose ayame to the internet, always put an HTTPS reverse proxy in front of it. `compose.yaml` publishes the port on `127.0.0.1` only, so ayame cannot be reached directly from outside the host. For example, with Caddy on the same host:
+
+```
+rss.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+A failed login is logged as `fever auth failed` with the `client` address, which tools such as fail2ban can act on. Behind a reverse proxy, that address is taken from `X-Forwarded-For`, but only when the request comes from a proxy listed in `server.forwarded_allow_ips` (`127.0.0.1,::1` by default). In Docker, the proxy on the host usually reaches ayame from another address, such as the gateway of the Docker network: if `client` shows the same address for every request, add that address (or its network, e.g. `172.16.0.0/12`) to the list.
+
+## Configuration
+
+The configuration is split into two files in the same directory:
+
+- `config.yaml`: settings such as `crawl` and `retention`. See `config.example.yaml` for all options and their defaults.
+- `feeds.yaml`: your subscriptions (`directories`, `feeds`, `dynamic_opml`) and keyword `rules`. See `feeds.example.yaml`.
+
+A long list of feeds does not bury the settings, and each change in git is either about your subscriptions or about the settings. `feeds.yaml` looks like this:
+
+```yaml
+directories:
+  Tech:
+    - https://a.example.com/feed
+    - url: https://e.example.com/feed # a mapping when you set a title
+      title: Blog E # defaults to the feed's own title
+feeds: # feeds without a directory
+  - https://b.example.com/feed
+dynamic_opml:
+  - url: https://c.example.com/subscriptions.opml
+    directory: Dynamic OPML
+    exclude: # feeds in this OPML not to subscribe to (optional)
+      - https://d.example.com/feed
+```
+
+A dynamic OPML is fetched at every crawl and mirrored: feeds removed from it are unsubscribed, unless they are also listed in `directories` or `feeds`. Starred items of an unsubscribed feed are not deleted but moved to a special feed named `archived` (`archive.feed_title`), whether the feed left the OPML or you removed it from `feeds.yaml`.
+
+### Feeds on a private network
+
+ayame fetches only from public addresses. A feed, a dynamic OPML, a redirect or a favicon at a loopback or private address (`127.0.0.1`, `192.168.x.x`, a host name in your LAN or Docker network...) is refused and logged as `not a public address`. This keeps a dynamic OPML, or a site you subscribe to, from pointing ayame at services inside your network.
+
+To subscribe to feeds on your own network, such as a local RSS-Bridge or RSSHub, turn the check off in `config.yaml`. It is off for every URL, not only for the feeds you wrote yourself:
+
+```yaml
+crawl:
+  allow_private_addresses: true
+```
+
+### Rules
+
+Rules are written in `feeds.yaml`, next to the feeds they refer to. They match items whose title or URL contains a keyword, ignoring case and full-width/half-width differences (NFKC). Every key is required.
+
+```yaml
+rules:
+  - action: read # mark new items as read
+    scope: {directory: Tech} # or: all, {feed: https://a.example.com/feed}
+    fields: [title] # title and/or url
+    keywords: [Sale]
+  - action: hide # never return them from the Fever API
+    scope: all
+    fields: [url]
+    keywords: [/sponsored/]
+```
+
+- `read` applies only when an item first arrives, so items you mark unread stay unread, and a new rule does not touch items already stored.
+- `hide` is computed again for every item at startup and after each crawl, so removing a rule shows its items again. Starred items are never hidden.
+
+## Client setup
+
+In your RSS app, add a Fever account with:
+
+- Server: `https://rss.example.com/fever/`, where `rss.example.com` is the host name of your reverse proxy. `/fever` without the trailing slash works too
+- Email and password: the values of `AYAME_EMAIL` and `AYAME_PASSWORD`
+
+Apps may label the fields differently.
+
+## OPML
+
+Convert an OPML file exported from another reader into YAML for `feeds.yaml`. Your files are not modified, so review the output and paste it into `config/feeds.yaml`.
+
+```sh
+docker compose run --rm -T ayame import-opml /dev/stdin < subscriptions.opml
+```
+
+Each feed keeps its title from the OPML. With `--no-titles`, the titles are dropped and each feed is written as its URL alone, so feeds get their own titles. Names you gave feeds in your previous reader are lost.
+
+```sh
+docker compose run --rm -T ayame import-opml --no-titles /dev/stdin < subscriptions.opml
+```
+
+If you are starting from scratch, write the output to `config/feeds.yaml` directly. This overwrites the file:
+
+```sh
+docker compose run --rm -T ayame import-opml /dev/stdin < subscriptions.opml > config/feeds.yaml
+```
+
+Export your subscriptions as OPML:
+
+```sh
+docker compose exec ayame ayame export-opml > subscriptions.opml
+```
+
+## Logs
+
+Logs are written to stdout as JSON, one object per line. Each crawl logs `crawl started` and `crawl finished`, the latter with counts of fetched, not modified and failed feeds, new items and deleted items.
+
+With `log.level: DEBUG` in `config.yaml`, each feed also logs `feed crawled`: its status, whether the request sent `If-None-Match` / `If-Modified-Since` (`sent_etag`, `sent_last_modified`), whether a fetched response carried `ETag` / `Last-Modified` (`got_etag`, `got_last_modified`), the URL after redirects (`final_url`) and the time taken (`seconds`).
+
+```sh
+docker compose logs -f ayame
+```
+
+Log rotation is configured with `logging` in `compose.yaml` (3 files of 10 MB).
+
+## Development
+
+To run ayame outside Docker, set `database.path` in `config/config.yaml` to a writable path, such as `data/ayame.db`. `feeds.yaml` is read from the directory of the file given to `--config`.
+
+```sh
+uv sync
+uv run pytest
+AYAME_EMAIL=you@example.com AYAME_PASSWORD=change-me uv run ayame --config config/config.yaml serve
+```
+
+Run ruff (import sorting and the formatter) before committing. Its settings are in `[tool.ruff]` of `pyproject.toml`.
+
+```sh
+uv run ruff check --fix .
+uv run ruff format .
+```
+
+## License
+
+MIT

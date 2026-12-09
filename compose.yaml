@@ -1,0 +1,25 @@
+services:
+  ayame:
+    build: .
+    image: ayame:latest
+    restart: unless-stopped
+    environment:
+      # Read from the shell or from a .env file next to this compose.yaml.
+      AYAME_EMAIL: ${AYAME_EMAIL:?set AYAME_EMAIL}
+      AYAME_PASSWORD: ${AYAME_PASSWORD:?set AYAME_PASSWORD}
+    ports:
+      # Only reachable from this host. Put an HTTPS reverse proxy in front of it.
+      - "127.0.0.1:8080:8080"
+    volumes:
+      # config.yaml and feeds.yaml. The directory is mounted, not the files, so
+      # an editor that saves by replacing a file does not leave a stale copy.
+      - ./config:/config:ro
+      - ayame-data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  ayame-data:

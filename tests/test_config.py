@@ -1,0 +1,311 @@
+import hashlib
+from pathlib import Path
+
+import pytest
+
+from ayame.config import ConfigError, load_auth, load_config, parse_config
+from ayame.urlkey import url_key
+from tests.conftest import AUTH, make_config
+
+
+def test_url_key_ignores_scheme_and_host_case():
+    assert url_key("http://Example.com/feed") == url_key("https://example.com/feed")
+    assert url_key("https://example.com/feed") != url_key("https://example.com/feed/")
+    assert url_key("https://example.com/feed?a=1") != url_key(
+        "https://example.com/feed?a=2"
+    )
+    assert url_key("https://example.com:8443/feed") != url_key(
+        "https://example.com/feed"
+    )
+    assert url_key("https://example.com/Feed") != url_key("https://example.com/feed")
+
+
+def test_url_key_empty_path_is_the_root():
+    assert url_key("https://example.com") == url_key("https://example.com/")
+    assert url_key("https://example.com?a=1") == url_key("https://example.com/?a=1")
+    assert url_key("https://example.com:8443") == url_key("https://example.com:8443/")
+    assert url_key("https://example.com/") != url_key("https://example.com//")
+    with pytest.raises(ConfigError, match="written twice"):
+        make_config(feeds=["https://example.com", "http://example.com/"])
+
+
+def test_defaults():
+    config = make_config()
+    assert config.crawl.schedule == "0 * * * *"
+    assert config.crawl.concurrency == 10
+    assert config.crawl.per_host_concurrency == 2
+    assert config.items.initial_unread_days == 7
+    assert config.retention.days == 90
+    assert config.database.path == "/data/ayame.db"
+
+
+def test_api_key():
+    assert AUTH.api_key == hashlib.md5(b"me@example.com:secret").hexdigest()
+
+
+def test_feeds_and_directories():
+    config = make_config(
+        directories={
+            "Tech": [{"url": "https://a.example/feed", "title": "A"}],
+            "Tech/Python": ["https://p.example/rss"],
+        },
+        feeds=[{"url": "https://d.example/feed"}],
+        dynamic_opml=[{"url": "https://o.example/list.opml", "directory": "Mingei"}],
+    )
+    assert [(f.url, f.title, f.directory) for f in config.feeds] == [
+        ("https://a.example/feed", "A", "Tech"),
+        ("https://p.example/rss", None, "Tech/Python"),
+        ("https://d.example/feed", None, None),
+    ]
+    assert config.dynamic_opml[0].directory == "Mingei"
+
+
+def test_duplicate_feed_is_an_error():
+    with pytest.raises(ConfigError, match="twice"):
+        make_config(
+            directories={"A": ["http://x.example/feed"]},
+            feeds=["https://X.example/feed"],
+        )
+
+
+def test_initial_unread_days_null():
+    assert (
+        make_config(items={"initial_unread_days": None}).items.initial_unread_days
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {"crawl": {"schedule": "not cron"}},
+        {"crawl": {"timezone": "Mars/Base"}},
+        {"crawl": {"concurrency": 0}},
+        {"favicon": {"enabled": "yes"}},
+        {"retention": {"days": -1}},
+        {"unknown": 1},
+        {"crawl": {"typo": 1}},
+        {"feeds": [{"url": "ftp://x.example/feed"}]},
+        # A port that is not a number used to end in a traceback, not a ConfigError.
+        {"feeds": ["http://x.example:abc/feed"]},
+        {"feeds": ["http://[::1/feed"]},
+        {"dynamic_opml": [{"url": "http://x.example:abc/list.opml"}]},
+        {"crawl": {"max_response_bytes": 0}},
+        {"crawl": {"allow_private_addresses": "yes"}},
+        {"favicon": {"max_bytes": 0}},
+        {"server": {"max_body_bytes": 0}},
+        {"server": {"forwarded_allow_ips": "proxy.example"}},
+        {"server": {"forwarded_allow_ips": "*, 127.0.0.1"}},
+    ],
+)
+def test_invalid(raw):
+    with pytest.raises(ConfigError):
+        make_config(**raw)
+
+
+@pytest.mark.parametrize(
+    "value, proxies",
+    [
+        ("127.0.0.1,::1", ["127.0.0.1", "::1"]),
+        ("172.16.0.0/12, 10.0.0.5", ["172.16.0.0/12", "10.0.0.5"]),
+        ("*", ["*"]),
+        ("", []),
+    ],
+)
+def test_forwarded_allow_ips(value, proxies):
+    server = make_config(server={"forwarded_allow_ips": value}).server
+    assert server.trusted_proxies() == proxies
+
+
+def test_load_auth_from_env():
+    auth = load_auth({"AYAME_EMAIL": "me@example.com", "AYAME_PASSWORD": "secret"})
+    assert auth == AUTH
+
+
+@pytest.mark.parametrize(
+    "env, missing",
+    [
+        ({}, "AYAME_EMAIL, AYAME_PASSWORD"),
+        ({"AYAME_EMAIL": "me@example.com"}, "AYAME_PASSWORD"),
+        ({"AYAME_EMAIL": "me@example.com", "AYAME_PASSWORD": ""}, "AYAME_PASSWORD"),
+        ({"AYAME_EMAIL": "", "AYAME_PASSWORD": "secret"}, "AYAME_EMAIL"),
+    ],
+)
+def test_load_auth_missing(env, missing):
+    with pytest.raises(ConfigError, match=f"not set: {missing}$"):
+        load_auth(env)
+
+
+def test_config_without_auth_is_valid():
+    assert parse_config({}).feeds == ()
+
+
+def test_example_config_is_valid_and_matches_defaults():
+    root = Path(__file__).parent.parent
+    example = load_config(root / "config.example.yaml", root / "feeds.example.yaml")
+    assert example.feeds and example.dynamic_opml and example.rules
+    defaults = make_config()
+    for section in (
+        "crawl",
+        "items",
+        "retention",
+        "archive",
+        "favicon",
+        "fever",
+        "server",
+        "database",
+        "log",
+    ):
+        assert getattr(example, section) == getattr(defaults, section), section
+
+
+def test_float_accepts_int():
+    assert make_config(crawl={"timeout_seconds": 10}).crawl.timeout_seconds == 10.0
+
+
+def test_dynamic_opml_exclude():
+    config = make_config(
+        dynamic_opml=[
+            {
+                "url": "https://o.example/list.opml",
+                "exclude": ["https://x.example/feed"],
+            }
+        ]
+    )
+    opml = config.dynamic_opml[0]
+    assert opml.exclude == ("https://x.example/feed",)
+    assert opml.excluded_keys() == {"x.example/feed"}
+    assert (
+        make_config(dynamic_opml=[{"url": "https://o.example/a"}])
+        .dynamic_opml[0]
+        .exclude
+        == ()
+    )
+
+
+@pytest.mark.parametrize("exclude", ["https://x.example/feed", ["not a url"], [1]])
+def test_dynamic_opml_exclude_invalid(exclude):
+    with pytest.raises(ConfigError, match="exclude"):
+        make_config(dynamic_opml=[{"url": "https://o.example/a", "exclude": exclude}])
+
+
+def test_rules():
+    config = make_config(
+        rules=[
+            {"action": "hide", "scope": "all", "fields": ["title"], "keywords": ["PR"]},
+            {
+                "action": "read",
+                "scope": {"directory": "News"},
+                "fields": ["title", "url"],
+                "keywords": ["速報", "/flash/"],
+            },
+            {
+                "action": "hide",
+                "scope": {"feed": " https://a.example/feed "},
+                "fields": ["url"],
+                "keywords": ["/sponsored/"],
+            },
+        ]
+    )
+    all_, news, feed = config.rules
+    assert (all_.action, all_.directory, all_.feed) == ("hide", None, None)
+    assert all_.fields == ("title",) and all_.keywords == ("PR",)
+    assert (news.action, news.directory, news.fields) == (
+        "read",
+        "News",
+        ("title", "url"),
+    )
+    assert feed.feed == "https://a.example/feed" and feed.directory is None
+
+
+RULE = {"action": "hide", "scope": "all", "fields": ["title"], "keywords": ["PR"]}
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"action": None}, "missing keys: action"),
+        ({"scope": None}, "missing keys: scope"),
+        ({"fields": None}, "missing keys: fields"),
+        ({"keywords": None}, "missing keys: keywords"),
+        ({"extra": 1}, "unknown keys"),
+        ({"action": "delete"}, "action"),
+        ({"fields": []}, "fields"),
+        ({"fields": ["html"]}, "fields"),
+        ({"fields": "title"}, "fields"),
+        ({"keywords": []}, "keywords"),
+        ({"keywords": [""]}, "keywords"),
+        ({"keywords": [2024]}, "keywords"),
+        ({"keywords": "PR"}, "keywords"),
+        ({"scope": "everything"}, "scope"),
+        ({"scope": {}}, "scope"),
+        (
+            {"scope": {"directory": "A", "feed": "https://a.example/feed"}},
+            "scope",
+        ),
+        ({"scope": {"group": "A"}}, "unknown keys"),
+        ({"scope": {"directory": " "}}, "directory"),
+        ({"scope": {"feed": "not a url"}}, "feed"),
+    ],
+)
+def test_invalid_rule(change, message):
+    rule = {**RULE, **change}
+    rule = {k: v for k, v in rule.items() if v is not None}
+    with pytest.raises(ConfigError, match=message):
+        make_config(rules=[rule])
+
+
+def test_rules_must_be_a_list():
+    with pytest.raises(ConfigError, match="rules must be a list"):
+        make_config(rules=RULE)
+
+
+def write_files(tmp_path: Path, config: str, feeds: str | None) -> tuple[Path, Path]:
+    config_path, feeds_path = tmp_path / "config.yaml", tmp_path / "feeds.yaml"
+    config_path.write_text(config, encoding="utf-8")
+    if feeds is not None:
+        feeds_path.write_text(feeds, encoding="utf-8")
+    return config_path, feeds_path
+
+
+def test_load_config_reads_settings_and_feeds(tmp_path):
+    config = load_config(
+        *write_files(
+            tmp_path,
+            "crawl:\n  concurrency: 3\n",
+            "directories:\n  Tech:\n    - https://a.example/feed\n"
+            "rules:\n  - action: read\n    scope: {directory: Tech}\n"
+            "    fields: [title]\n    keywords: [x]\n",
+        )
+    )
+    assert config.crawl.concurrency == 3
+    assert [(f.url, f.directory) for f in config.feeds] == [
+        ("https://a.example/feed", "Tech")
+    ]
+    assert config.rules[0].directory == "Tech"
+
+
+@pytest.mark.parametrize("key", ["directories", "feeds", "dynamic_opml", "rules"])
+def test_load_config_rejects_feed_keys_in_config_file(tmp_path, key):
+    with pytest.raises(ConfigError, match=f"{key} belongs in the feeds file"):
+        load_config(*write_files(tmp_path, f"{key}: []\n", ""))
+
+
+def test_load_config_rejects_settings_in_feeds_file(tmp_path):
+    with pytest.raises(ConfigError, match="unknown keys in feeds file .*: crawl"):
+        load_config(*write_files(tmp_path, "", "crawl:\n  concurrency: 3\n"))
+
+
+def test_load_config_requires_feeds_file(tmp_path):
+    with pytest.raises(ConfigError, match="cannot read feeds file"):
+        load_config(*write_files(tmp_path, "", None))
+
+
+def test_load_config_accepts_empty_files(tmp_path):
+    config = load_config(*write_files(tmp_path, "", ""))
+    assert config.feeds == () and config.rules == ()
+
+
+def test_load_config_rejects_non_mapping(tmp_path):
+    with pytest.raises(ConfigError, match="feeds file .* must be a mapping"):
+        load_config(*write_files(tmp_path, "", "- https://a.example/feed\n"))

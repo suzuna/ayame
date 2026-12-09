@@ -1,0 +1,113 @@
+import sqlite3
+
+from ayame.rules import RuleSet, normalize, recompute_hidden, unmatched_scopes
+from ayame.sync import sync_config
+from tests.conftest import make_config
+
+A = "https://a.example/feed"
+B = "https://b.example/feed"
+
+
+def rule(action="hide", scope="all", fields=("title",), keywords=("PR",)):
+    return {
+        "action": action,
+        "scope": scope,
+        "fields": list(fields),
+        "keywords": list(keywords),
+    }
+
+
+def rules(*raw):
+    return RuleSet(make_config(rules=list(raw)).rules)
+
+
+def test_normalize_folds_width_and_case():
+    assert normalize("ＡＩ") == normalize("ai")
+    assert normalize("ﾆｭｰｽ") == normalize("ニュース")
+    assert normalize("ニュース") != normalize("にゅーす")
+
+
+def test_contains_on_selected_fields():
+    m = rules(
+        rule(fields=["title"], keywords=["ＰＲ", "広告"]),
+        rule(action="read", fields=["url"], keywords=["/flash/"]),
+    ).for_feed("a.example/feed", None)
+    assert m.should_hide("【pr】新製品", "https://x/")
+    assert m.should_hide("記事広告です", None)
+    assert not m.should_hide("普通の記事", "https://x/pr/")
+    assert m.should_read(None, "https://x/FLASH/1")
+    assert not m.should_read("/flash/", "https://x/")
+
+
+def test_scope():
+    rs = rules(
+        rule(scope={"directory": "News"}, keywords=["dir"]),
+        rule(scope={"feed": "http://A.example/feed"}, keywords=["feed"]),
+        rule(scope="all", keywords=["all"]),
+    )
+    in_news = rs.for_feed("b.example/feed", "News")
+    feed_a = rs.for_feed("a.example/feed", None)
+    other = rs.for_feed("c.example/feed", "Tech")
+    assert in_news.should_hide("dir", None) and not feed_a.should_hide("dir", None)
+    assert feed_a.should_hide("feed", None) and not in_news.should_hide("feed", None)
+    assert all(m.should_hide("all", None) for m in (in_news, feed_a, other))
+    assert not other.should_hide("dir feed", None)
+
+
+def setup_db(conn: sqlite3.Connection, **raw) -> dict[str, int]:
+    config = make_config(directories={"News": [A]}, feeds=[B], **raw)
+    sync_config(conn, config)
+    ids = {r["url"]: r["id"] for r in conn.execute("SELECT id, url FROM feeds")}
+    for n, (feed, title, saved) in enumerate(
+        [(A, "PR a", 0), (A, "plain", 0), (B, "PR b", 0), (A, "PR saved", 1)]
+    ):
+        conn.execute(
+            "INSERT INTO items (feed_id, dedup_key, title, url, published_at, fetched_at, is_saved, last_seen_seq) "
+            "VALUES (?, ?, ?, 'https://x/', 0, 0, ?, 1)",
+            (ids[feed], f"k{n}", title, saved),
+        )
+    return ids
+
+
+def hidden(conn):
+    return {
+        r["title"] for r in conn.execute("SELECT title FROM items WHERE is_hidden = 1")
+    }
+
+
+def test_recompute_hidden(conn):
+    setup_db(conn)
+    assert recompute_hidden(conn, rules(rule(scope={"directory": "News"}))) == 1
+    assert hidden(conn) == {"PR a"}  # starred items are never hidden
+
+    assert recompute_hidden(conn, rules(rule())) == 1
+    assert hidden(conn) == {"PR a", "PR b"}
+
+    # Removing the rule shows the items again, without touching read state.
+    conn.execute("UPDATE items SET is_read = 1 WHERE title = 'PR a'")
+    assert recompute_hidden(conn, rules()) == 2
+    assert hidden(conn) == set()
+    assert (
+        conn.execute("SELECT is_read FROM items WHERE title = 'PR a'").fetchone()[0]
+        == 1
+    )
+
+    # Unstarring hides the item at the next recompute.
+    conn.execute("UPDATE items SET is_saved = 0 WHERE title = 'PR saved'")
+    recompute_hidden(conn, rules(rule(scope={"directory": "News"})))
+    assert hidden(conn) == {"PR a", "PR saved"}
+
+
+def test_unmatched_scopes(conn):
+    setup_db(conn)
+    rs = rules(
+        rule(scope={"directory": "News"}),
+        rule(scope={"directory": "Nwes"}),
+        rule(scope={"feed": "https://B.example/feed"}),
+        rule(scope={"feed": "https://c.example/feed"}),
+        rule(),
+    )
+    assert [(r.directory, r.feed) for r in unmatched_scopes(conn, rs)] == [
+        ("Nwes", None),
+        (None, "https://c.example/feed"),
+    ]

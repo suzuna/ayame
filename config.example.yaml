@@ -1,0 +1,60 @@
+# ayame config file. Copy it to config/config.yaml.
+# Restart to apply changes.
+# Subscriptions and keyword rules do not go in this file but in feeds.yaml,
+# next to this file (see feeds.example.yaml).
+# Fever API credentials do not go in either file: pass them as the environment
+# variables AYAME_EMAIL and AYAME_PASSWORD.
+
+# The values below are the defaults. Write only the ones you want to change.
+crawl:
+  schedule: "0 * * * *" # cron expression. Every hour by default
+  on_startup: true # also crawl right after startup
+  timezone: UTC # time zone for the cron expression (e.g. Asia/Tokyo)
+  concurrency: 10 # concurrent connections in total
+  per_host_concurrency: 2 # concurrent connections per host
+  timeout_seconds: 30
+  max_retries: 3 # retries on 5xx, timeout and 429
+  backoff_base_seconds: 1 # waits 1, 2, 4 seconds...
+  max_retry_after_seconds: 300 # give up this time if Retry-After is longer
+  max_response_bytes: 10485760 # larger feeds, OPML and site pages fail (size after decompression)
+  # Loopback, private and other non-public addresses are refused, for every URL
+  # and every redirect. Set to true only to subscribe to feeds on your own network:
+  # it also lets a dynamic OPML or a redirect point ayame at that network.
+  allow_private_addresses: false
+  user_agent: ayame/0.1.0 (+https://github.com/suzuna/ayame)
+
+items:
+  initial_unread_days: 7 # days of items left unread on the first fetch. null: all unread, 0: all read
+  future_tolerance_hours: 24 # dates further in the future are set to the fetch time
+  sanitize: true
+
+retention:
+  days: 90 # delete items this many days after they were stored (items still in the feed are kept). 0: never delete
+  keep_saved: true # never delete starred items
+
+archive:
+  feed_title: archived # name of the special feed that keeps starred items of deleted feeds
+
+favicon:
+  enabled: true
+  retry_days: 7 # after a failure, do not retry for this many days
+  max_bytes: 262144 # larger icons are skipped
+
+fever:
+  unread_recently_read_minutes: 60
+
+server:
+  host: 0.0.0.0
+  port: 8080
+  max_body_bytes: 1048576 # larger Fever API requests are refused with 413
+  # Reverse proxies whose X-Forwarded-For is trusted for the client address in
+  # the "fever auth failed" log. Comma-separated addresses or networks
+  # (e.g. 172.16.0.0/12), "*" for any, "" for none.
+  forwarded_allow_ips: "127.0.0.1,::1"
+
+database:
+  path: /data/ayame.db
+  busy_timeout_ms: 5000
+
+log:
+  level: INFO

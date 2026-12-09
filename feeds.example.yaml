@@ -1,0 +1,43 @@
+# ayame feeds file: your subscriptions and keyword rules.
+# Copy it to config/feeds.yaml, next to config/config.yaml.
+# Restart to apply changes.
+
+# Feeds listed by directory name. A feed belongs to one directory only.
+# Write a feed as its URL, or as a mapping with url when you set a title.
+directories:
+  Tech:
+    - https://example.com/feed.xml
+    - url: https://example.com/other.xml
+      title: Example # defaults to the feed's own title
+
+# Feeds without a directory
+feeds:
+  - https://example.org/atom.xml
+
+# OPML files fetched periodically and mirrored.
+# Feeds removed from an OPML are deleted (unless also listed in directories / feeds).
+dynamic_opml:
+  - url: https://example.net/subscriptions.opml
+    directory: Shared # omit for no directory
+    exclude: # feeds in this OPML not to subscribe to (optional)
+      - https://example.net/feed.xml
+
+# Keyword rules (optional). Every key is required.
+# A rule matches when any of the keywords is contained in any of the fields.
+# Full-width/half-width forms (NFKC) and case are ignored.
+#   action: read: mark new items as read. Items already stored are not affected
+#   action: hide: never return them from the Fever API (not even in "All").
+#                 Applied again to every item at startup and after each crawl,
+#                 so removing a rule shows its items again.
+#                 Starred items are never hidden
+#   scope: all, {directory: name} or {feed: url}
+#   fields: one or more of title, url
+rules:
+  - action: read
+    scope: {directory: Tech}
+    fields: [title]
+    keywords: [Breaking]
+  - action: hide
+    scope: all
+    fields: [title, url]
+    keywords: [PR, /sponsored/]
