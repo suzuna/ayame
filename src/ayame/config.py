@@ -432,8 +432,9 @@ def _coerce(value: Any, default: Any, where: str, nullable: bool = False) -> Any
         if not isinstance(value, bool):
             raise ConfigError(f"{where} must be true or false")
         return value
-    if isinstance(default, int) and not isinstance(value, bool):
-        if isinstance(value, int):
+    if isinstance(default, int):
+        # A bool is an int too: true would be taken for 1.
+        if isinstance(value, int) and not isinstance(value, bool):
             return value
         raise ConfigError(f"{where} must be an integer")
     if isinstance(default, float):

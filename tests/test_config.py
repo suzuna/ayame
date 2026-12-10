@@ -79,6 +79,11 @@ def test_initial_unread_days_null():
         {"server": {"max_body_bytes": 0}},
         {"server": {"forwarded_allow_ips": "proxy.example"}},
         {"server": {"forwarded_allow_ips": "*, 127.0.0.1"}},
+        # In Python a bool is an int: true used to be read as 1 day.
+        {"retention": {"days": True}},
+        {"crawl": {"max_retries": False}},
+        {"items": {"initial_unread_days": True}},
+        {"server": {"port": True}},
     ],
 )
 def test_invalid(raw):
