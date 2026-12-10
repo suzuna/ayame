@@ -44,7 +44,7 @@ archive:
 favicon:
   enabled: true
   retry_days: 7 # after a failure, do not retry for this many days
-  max_bytes: 262144 # larger icons are skipped
+  max_bytes: 32768 # larger icons are skipped
 
 fever:
   unread_recently_read_minutes: 60

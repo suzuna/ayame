@@ -116,7 +116,7 @@ class ArchiveConfig:
 class FaviconConfig:
     enabled: bool = True
     retry_days: float = 7.0
-    max_bytes: int = 256 * 1024
+    max_bytes: int = 32 * 1024
 
 
 @dataclass(frozen=True)
