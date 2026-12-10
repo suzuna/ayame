@@ -1,8 +1,12 @@
+import subprocess
+import sys
+
 import pytest
 import uvicorn
 from uvicorn.config import STARTUP_FAILURE
 
 import ayame.app
+import ayame.cli
 from ayame.cli import feeds_path, main
 from ayame.config import load_config
 from ayame.db import connect
@@ -74,9 +78,31 @@ def test_serve_exits_with_1_when_the_scheduler_stops(tmp_path, serve, monkeypatc
         # uvicorn shuts down when it sees this, as it does for SIGTERM.
         assert self.should_exit is True
 
+    def exit_now(code):
+        raise SystemExit(code)
+
     monkeypatch.setattr(ayame.app, "create_app", spy)
     monkeypatch.setattr(uvicorn.Server, "run", run)
-    assert main(["--config", write_config(tmp_path), "serve"]) == 1
+    # Not by returning: Python would wait for a parser thread that never ends.
+    monkeypatch.setattr(ayame.cli, "exit_now", exit_now)
+    with pytest.raises(SystemExit) as exit_:
+        main(["--config", write_config(tmp_path), "serve"])
+    assert exit_.value.code == 1
+
+
+def test_exit_now_does_not_wait_for_threads(tmp_path):
+    script = tmp_path / "stuck.py"
+    script.write_text(
+        "import threading\n"
+        "from ayame.cli import exit_now\n"
+        "threading.Thread(target=threading.Event().wait).start()\n"
+        "print('bye')\n"
+        "exit_now(1)\n"
+    )
+    done = subprocess.run(
+        [sys.executable, str(script)], capture_output=True, text=True, timeout=30
+    )
+    assert (done.returncode, done.stdout) == (1, "bye\n")
 
 
 def test_serve_reports_a_server_that_did_not_start(tmp_path, serve, monkeypatch):

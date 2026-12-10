@@ -1,9 +1,11 @@
 """Command line interface."""
 
 import argparse
+import logging
 import os
 import sys
 from pathlib import Path
+from typing import NoReturn
 
 DEFAULT_CONFIG = "/config/config.yaml"
 # Read from the directory of the config file.
@@ -12,6 +14,20 @@ FEEDS_FILE = "feeds.yaml"
 
 def feeds_path(config_path: str) -> Path:
     return Path(config_path).with_name(FEEDS_FILE)
+
+
+def exit_now(code: int) -> NoReturn:
+    """End the process without waiting for its threads.
+
+    A parser that was given up (limits.parse_in_thread) may still be running in
+    its thread, for ever if it is stuck. Python waits for every thread before it
+    exits, so a normal exit would never end and the container never restart.
+    asyncio has already waited for them by now, for up to 300 seconds.
+    """
+    logging.shutdown()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
@@ -55,7 +71,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         pass
     if scheduler_failed:
         # Without a scheduler nothing is crawled: fail, so the container restarts.
-        return 1
+        exit_now(1)
     return 0 if server.started else STARTUP_FAILURE
 
 
