@@ -81,6 +81,11 @@ SVG = b'<svg xmlns="http://www.w3.org/2000/svg"></svg>'
         # Unknown content: the header is believed if it names an image.
         (b"II*\x00....", "image/tiff", "image/tiff"),
         (b"II*\x00....", "IMAGE/TIFF; charset=binary", "image/tiff"),
+        (b"....", "image/vnd.microsoft.icon", "image/vnd.microsoft.icon"),
+        # The header ends up in the data: URI given to clients.
+        (b"....", 'image/x"><script>alert(1)</script>', None),
+        (b"....", "image/png,text/html", None),
+        (b"....", "image/", None),
         (b"<html>Not found</html>", "text/html; charset=utf-8", None),
         (b"<html>Not found</html>", None, None),
         (b"", "image/png", None),

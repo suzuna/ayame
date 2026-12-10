@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 
@@ -15,6 +16,8 @@ log = logging.getLogger(__name__)
 SITE_PAGE_BYTES = 1024 * 1024
 # How many of those links are tried, before /favicon.ico.
 MAX_ICON_LINKS = 4
+
+_IMAGE_TYPE = re.compile(r"image/[a-z0-9.+-]+")
 
 
 class _IconLinkParser(HTMLParser):
@@ -67,7 +70,9 @@ def sniff_image_type(data: bytes, content_type: str | None) -> str | None:
         return "image/svg+xml"
     if content_type:
         mime = content_type.split(";")[0].strip().lower()
-        if mime.startswith("image/") and data:
+        # Only a plain type name: the server chooses the header, and clients
+        # are given it in a data: URI that they may put in their HTML.
+        if _IMAGE_TYPE.fullmatch(mime) and data:
             return mime
     return None
 
