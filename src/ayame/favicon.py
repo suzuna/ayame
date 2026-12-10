@@ -1,12 +1,12 @@
 """Finding and fetching favicons."""
 
-import asyncio
 import logging
 import re
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 
 from ayame.fetcher import Fetcher, FetchError
+from ayame.limits import TooSlow, parse_in_thread
 from ayame.logutil import fields
 from ayame.urlkey import is_http_url
 
@@ -96,9 +96,8 @@ async def fetch_favicon(
             max_bytes=min(SITE_PAGE_BYTES, fetcher.config.max_response_bytes),
             truncate=True,
         ) as page:
-            # In a thread: parsing the page would hold up the Fever API.
-            links = await asyncio.to_thread(_page_icon_links, page.content, page.url)
-    except FetchError as e:
+            links = await parse_in_thread(_page_icon_links, page.content, page.url)
+    except (FetchError, TooSlow) as e:
         log.debug("site page unreadable", extra=fields(url=site_url, error=str(e)))
     # The page decides how many links it has and where they point: without a
     # limit, it could make ayame send any number of requests to any host.

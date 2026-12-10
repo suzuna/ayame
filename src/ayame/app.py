@@ -57,6 +57,7 @@ def create_app(
                     config.crawl.timezone,
                     crawler.run,
                     run_at_start=config.crawl.on_startup,
+                    max_skipped_runs=config.crawl.max_skipped_runs,
                 )
             )
             scheduler.add_done_callback(scheduler_done)

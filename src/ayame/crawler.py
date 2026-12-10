@@ -12,6 +12,7 @@ from ayame.config import Config, DynamicOpml
 from ayame.db import LAST_REFRESHED_KEY, set_meta, transaction
 from ayame.favicon import fetch_favicon
 from ayame.fetcher import Fetcher, FetchError, FetchResult
+from ayame.limits import TooSlow, parse_in_thread
 from ayame.logutil import fields
 from ayame.opml import OpmlError, dedupe, parse_opml
 from ayame.parser import (
@@ -161,8 +162,8 @@ class Crawler:
                 log.debug("dynamic OPML not modified", extra=fields(opml=opml.url))
                 return
             # In a thread, as feeds are parsed: an OPML may be as large as a feed.
-            feeds = await asyncio.to_thread(parse_opml, result.content)
-        except (FetchError, OpmlError) as e:
+            feeds = await parse_in_thread(parse_opml, result.content)
+        except (FetchError, OpmlError, TooSlow) as e:
             log.warning(
                 "dynamic OPML unreadable, nothing changed",
                 extra=fields(opml=opml.url, error=str(e)),
@@ -224,9 +225,7 @@ class Crawler:
                     self._record_not_modified(feed["id"])
                     return FeedResult(NOT_MODIFIED), result
                 async with self._parsing:
-                    # Parsing is CPU-bound: in a thread, it does not hold up the
-                    # Fever API.
-                    parsed = await asyncio.to_thread(
+                    parsed = await parse_in_thread(
                         parse_feed,
                         result.content,
                         result.url,
@@ -235,7 +234,7 @@ class Crawler:
                     )
             added = self.store(feed["id"], parsed, result.etag, result.last_modified)
             return FeedResult(FETCHED, added), result
-        except (FetchError, FeedParseError) as e:
+        except (FetchError, FeedParseError, TooSlow) as e:
             error = str(e)
         except Exception as e:  # one broken feed must not stop the whole crawl
             log.exception("unexpected error in feed", extra=fields(url=feed["url"]))

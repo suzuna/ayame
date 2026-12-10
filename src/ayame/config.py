@@ -75,6 +75,9 @@ class CrawlConfig:
     schedule: str = "0 * * * *"
     on_startup: bool = True
     timezone: str = "UTC"
+    # A crawl is skipped while the previous one is running. After this many
+    # skipped in a row, that one is taken for stuck and ayame exits. 0: never.
+    max_skipped_runs: int = 3
     concurrency: int = 10
     per_host_concurrency: int = 2
     # For each step of a request: connecting, and every read of the response.
@@ -480,6 +483,7 @@ def _validate(config: Config) -> None:
         if value <= 0:
             raise ConfigError(f"{name} must be greater than 0")
     non_negatives = {
+        "crawl.max_skipped_runs": c.max_skipped_runs,
         "crawl.max_retries": c.max_retries,
         "crawl.backoff_base_seconds": c.backoff_base_seconds,
         "crawl.max_retry_after_seconds": c.max_retry_after_seconds,

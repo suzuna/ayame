@@ -9,6 +9,7 @@ import pytest
 import ayame.crawler
 import ayame.favicon
 import ayame.fetcher
+import ayame.limits
 from ayame.crawler import PARSE_CONCURRENCY
 from ayame.db import get_meta
 from ayame.favicon import find_icon_links
@@ -1106,3 +1107,57 @@ def test_starred_item_is_not_hidden_when_it_changes(conn):
     conn.execute("UPDATE items SET is_saved = 0")
     crawler.store(feed_id, parse_feed(changed, FEED, True), None, None)
     assert [r["is_hidden"] for r in items(conn)] == [1]
+
+
+def test_parser_that_does_not_come_back_is_given_up(conn, monkeypatch, caplog):
+    server = Server()
+    other, listed = "https://t.example/feed", "https://x.example/feed"
+    server.routes[OPML_URL] = opml(f'<outline text="X" xmlUrl="{listed}"/>')
+    server.routes[FEED] = rss([{"title": "a", "guid": "1"}])
+    server.routes[other] = rss([{"title": "b", "guid": "1"}])
+    server.routes[listed] = rss([{"title": "c", "guid": "1"}])
+    server.routes["https://s.example/"] = b'<link rel="icon" href="/i.png">'
+    server.routes["https://s.example/favicon.ico"] = PNG
+    go_on = threading.Event()
+
+    def stuck(function, only=None):
+        def wrapper(*args):
+            if only is None or only in args:
+                go_on.wait(10)
+            return function(*args)
+
+        return wrapper
+
+    monkeypatch.setattr(ayame.limits, "PARSE_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(ayame.crawler, "parse_opml", stuck(parse_opml))
+    monkeypatch.setattr(ayame.crawler, "parse_feed", stuck(parse_feed, only=FEED))
+    monkeypatch.setattr(ayame.favicon, "find_icon_links", stuck(find_icon_links))
+    crawler = make_crawler(
+        conn,
+        server,
+        feeds=[FEED, other],
+        dynamic_opml=[{"url": OPML_URL}],
+        crawl={"concurrency": 1},
+    )
+
+    def errors():
+        return dict(conn.execute("SELECT url, last_error FROM feeds"))
+
+    async def crawl_twice():  # in one event loop, as the slots belong to it
+        try:
+            assert await asyncio.wait_for(crawler.run(), 10)
+        finally:
+            go_on.set()  # the threads are still there: let them end
+        first = errors(), [r["title"] for r in items(conn)]
+        assert await asyncio.wait_for(crawler.run(), 10)
+        return first
+
+    first = run(crawl_twice())
+    assert first == ({FEED: "not parsed in 0.2 seconds", other: None}, ["b"])
+    assert "dynamic OPML unreadable" in caplog.text
+    assert "unexpected error" not in caplog.text
+    # The links of the page are not known: the icon is the one at /favicon.ico.
+    assert [r["data"] for r in conn.execute("SELECT data FROM favicons")] == [PNG]
+    # The slots were given back: the next crawl reads all of them.
+    assert errors() == {FEED: None, other: None, listed: None}
+    assert len(items(conn)) == 3

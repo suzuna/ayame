@@ -151,3 +151,71 @@ def test_app_does_not_report_a_scheduler_cancelled_at_shutdown(tmp_path, caplog)
         client.post("/fever/?api")
     assert failures == []
     assert "scheduler stopped" not in caplog.text
+
+
+def skipping_scheduler(monkeypatch, results, max_skipped_runs):
+    """Run a job that returns `results` in turn, False for a skipped run, then
+    goes on skipping. Returns how many times it was started, and the error the
+    scheduler stopped with, if it did."""
+    clock, real_sleep = fast_clock(monkeypatch)
+    left = list(results)
+    calls: list[int] = []
+
+    async def job():
+        calls.append(1)
+        return left.pop(0) if left else False
+
+    async def main():
+        task = asyncio.create_task(
+            run_scheduler("* * * * *", "UTC", job, max_skipped_runs=max_skipped_runs)
+        )
+        while len(calls) < 20 and not task.done():
+            await real_sleep(0)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            return None
+        except RuntimeError as e:
+            return str(e)
+
+    error = asyncio.run(main())
+    return len(calls), error
+
+
+@pytest.mark.parametrize(
+    "results, expected",
+    [
+        ([], 3),
+        # A run in between starts the count again.
+        ([False, False, True], 6),
+        # None: a job that does not say, or that failed.
+        ([False, None, False, False, None], 8),
+    ],
+)
+def test_scheduler_stops_after_too_many_skipped_runs_in_a_row(
+    monkeypatch, results, expected
+):
+    calls, error = skipping_scheduler(monkeypatch, results, max_skipped_runs=3)
+    assert calls == expected
+    assert error.startswith("the last 3 crawls were skipped")
+
+
+def test_any_number_of_skipped_runs_when_there_is_no_limit(monkeypatch):
+    assert skipping_scheduler(monkeypatch, [], max_skipped_runs=0) == (20, None)
+
+
+def test_app_gives_the_scheduler_the_limit_of_skipped_runs(tmp_path, monkeypatch):
+    given = {}
+
+    async def spy(*args, **kwargs):
+        given.update(kwargs)
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(ayame.app, "run_scheduler", spy)
+    config = make_config(
+        database={"path": str(tmp_path / "ayame.db")}, crawl={"max_skipped_runs": 5}
+    )
+    with TestClient(create_app(config, AUTH)) as client:
+        client.post("/fever/?api")
+    assert given["max_skipped_runs"] == 5

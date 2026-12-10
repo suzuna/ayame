@@ -66,6 +66,7 @@ def test_initial_unread_days_null():
         {"crawl": {"concurrency": 0}},
         {"favicon": {"enabled": "yes"}},
         {"retention": {"days": -1}},
+        {"crawl": {"max_skipped_runs": -1}},
         {"unknown": 1},
         {"crawl": {"typo": 1}},
         {"feeds": [{"url": "ftp://x.example/feed"}]},

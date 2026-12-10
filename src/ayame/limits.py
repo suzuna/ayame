@@ -1,14 +1,40 @@
-"""Reading a body up to a size limit.
+"""Limits on what the other side makes ayame do.
 
-Used for what the fetcher receives and for what the Fever API is sent: in both
-cases the other side decides how much it sends.
+Reading a body up to a size limit: used for what the fetcher receives and for
+what the Fever API is sent. In both cases the other side decides how much it
+sends. And parsing what was fetched, up to a time limit.
 """
 
-from collections.abc import AsyncIterable
+import asyncio
+from collections.abc import AsyncIterable, Callable
+
+# The longest a feed, an OPML or a site page may take to parse. Far more than
+# any of them needs at max_response_bytes.
+PARSE_TIMEOUT_SECONDS = 120.0
 
 
 class TooLarge(Exception):
     pass
+
+
+class TooSlow(Exception):
+    pass
+
+
+async def parse_in_thread[T](function: Callable[..., T], *args: object) -> T:
+    """Call a parser in a thread: it is CPU-bound, and would hold up the Fever API.
+
+    Raises TooSlow after PARSE_TIMEOUT_SECONDS. A thread cannot be stopped: it
+    runs on, but the caller is free again, and gives back the slots it holds.
+    Otherwise one input that takes forever would stop this crawl and, as a crawl
+    does not start while another is running, every later one.
+    """
+    timeout = PARSE_TIMEOUT_SECONDS
+    try:
+        async with asyncio.timeout(timeout):
+            return await asyncio.to_thread(function, *args)
+    except TimeoutError as e:
+        raise TooSlow(f"not parsed in {timeout:g} seconds") from e
 
 
 def declares_more_than(content_length: str | None, limit: int) -> bool:

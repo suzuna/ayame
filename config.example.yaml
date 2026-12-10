@@ -10,6 +10,11 @@ crawl:
   schedule: "0 * * * *" # cron expression. Every hour by default
   on_startup: true # also crawl right after startup
   timezone: UTC # time zone for the cron expression (e.g. Asia/Tokyo)
+  # A crawl is skipped while the previous one is still running. After this many
+  # skipped crawls in a row, the running one is taken for stuck and ayame exits
+  # (Docker then restarts it). Raise it if the schedule is short and a crawl of
+  # all your feeds takes several times as long. 0: never exit.
+  max_skipped_runs: 3
   concurrency: 10 # concurrent connections in total
   per_host_concurrency: 2 # concurrent connections per host
   timeout_seconds: 30 # for each step: connecting, and every read of the response
