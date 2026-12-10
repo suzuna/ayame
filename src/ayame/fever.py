@@ -6,6 +6,7 @@ and FreshRSS p/api/fever.php for behavior clients depend on.
 
 import base64
 import hmac
+import json
 import logging
 import re
 import sqlite3
@@ -32,6 +33,11 @@ ALL_ITEMS_GROUP = 0
 # refuses or reads as another number. 19 digits are enough for any SQLite integer.
 _INT = re.compile(r"-?[0-9]{1,19}")
 SQLITE_INT_MAX = 2**63 - 1
+
+# "column IN (ids)", with the ids bound as one JSON array. The client decides
+# how many it sends, and SQLite limits the variables of a statement: one "?"
+# for each id fails with "too many SQL variables" on a long list.
+IN_IDS = "IN (SELECT value FROM json_each(?))"
 
 
 def _int(value: str | None) -> int | None:
@@ -206,16 +212,14 @@ class FeverApi:
 
         feed_ids = _ids(params.get("feed_ids"))
         if feed_ids:
-            where.append(f"i.feed_id IN ({','.join('?' * len(feed_ids))})")
-            args.extend(feed_ids)
+            where.append(f"i.feed_id {IN_IDS}")
+            args.append(json.dumps(feed_ids))
         elif params.get("group_ids"):
             group_ids = _ids(params.get("group_ids"))
             where.append(
-                f"i.feed_id IN (SELECT id FROM feeds WHERE directory_id IN ({','.join('?' * len(group_ids))}))"
-                if group_ids
-                else "0"
+                f"i.feed_id IN (SELECT id FROM feeds WHERE directory_id {IN_IDS})"
             )
-            args.extend(group_ids)
+            args.append(json.dumps(group_ids))
 
         max_id = _int(params.get("max_id"))
         with_ids = _ids(params.get("with_ids"), ITEMS_LIMIT)
@@ -225,10 +229,8 @@ class FeverApi:
             args.append(max_id)
             order = "ORDER BY i.id DESC"
         elif "with_ids" in params:
-            where.append(
-                f"i.id IN ({','.join('?' * len(with_ids))})" if with_ids else "0"
-            )
-            args.extend(with_ids)
+            where.append(f"i.id {IN_IDS}")
+            args.append(json.dumps(with_ids))
         elif since_id is not None:
             where.append("i.id > ?")
             args.append(since_id)
@@ -273,22 +275,20 @@ class FeverApi:
         before = _int(params.get("before")) or 0
 
         if kind == "item" and state in ("read", "unread") and ids:
-            marks = ",".join("?" * len(ids))
             if state == "read":
                 self.conn.execute(
-                    f"UPDATE items SET is_read = 1, read_at = ? WHERE is_read = 0 AND id IN ({marks})",
-                    [now, *ids],
+                    f"UPDATE items SET is_read = 1, read_at = ? WHERE is_read = 0 AND id {IN_IDS}",
+                    (now, json.dumps(ids)),
                 )
             else:
                 self.conn.execute(
-                    f"UPDATE items SET is_read = 0, read_at = NULL WHERE id IN ({marks})",
-                    ids,
+                    f"UPDATE items SET is_read = 0, read_at = NULL WHERE id {IN_IDS}",
+                    (json.dumps(ids),),
                 )
         elif kind == "item" and state in ("saved", "unsaved") and ids:
-            marks = ",".join("?" * len(ids))
             self.conn.execute(
-                f"UPDATE items SET is_saved = ? WHERE id IN ({marks})",
-                [int(state == "saved"), *ids],
+                f"UPDATE items SET is_saved = ? WHERE id {IN_IDS}",
+                (int(state == "saved"), json.dumps(ids)),
             )
         elif kind in ("feed", "group") and state == "read" and ids:
             target = ids[0]

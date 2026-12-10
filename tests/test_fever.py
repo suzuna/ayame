@@ -315,3 +315,41 @@ def test_rules_are_applied_at_startup(tmp_path):
     )
     with TestClient(app) as c:
         assert api(c, "items")["items"] == []
+
+
+# As many ids as fit in a request body: more than the variables SQLite allows in
+# one statement (32766 by default, 250000 as Debian builds it).
+MANY = 260_000
+
+
+def many(*ids: int) -> str:
+    """The ids, each of one digit, over and over."""
+    return ",".join(map(str, ids * (MANY // len(ids))))
+
+
+def test_items_with_very_many_feed_ids(client, app):
+    a, b = app.state.feed_ids
+    body = api(client, "items", feed_ids=many(a))
+    assert [i["title"] for i in body["items"]] == ["item1", "item2"]
+
+
+def test_items_with_very_many_group_ids(client):
+    group = api(client, "groups")["groups"][0]["id"]
+    body = api(client, "items", group_ids=many(group, 9))
+    assert [i["title"] for i in body["items"]] == ["item1", "item2"]
+
+
+def test_items_with_very_many_with_ids(client):
+    body = api(client, "items", with_ids=many(3, 1))
+    assert [i["id"] for i in body["items"]] == [1, 3]
+
+
+def test_mark_very_many_items(client):
+    body = api(client, mark="item", **{"as": "read"}, with_ids=many(1, 3))
+    assert body["unread_item_ids"] == "2"
+    body = api(client, mark="item", **{"as": "unread"}, with_ids=many(3, 9))
+    assert body["unread_item_ids"] == "2,3"
+    body = api(client, mark="item", **{"as": "saved"}, with_ids=many(2, 3))
+    assert body["saved_item_ids"] == "2,3"
+    body = api(client, mark="item", **{"as": "unsaved"}, with_ids=many(2))
+    assert body["saved_item_ids"] == "3"
