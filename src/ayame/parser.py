@@ -10,6 +10,14 @@ import feedparser
 
 from ayame.urlkey import is_http_url
 
+# The feed decides how much it holds, up to crawl.max_response_bytes at every
+# fetch. Only its first entries are read (the newest, in most feeds), so that a
+# feed of tiny entries cannot add tens of thousands of rows at a time.
+MAX_ENTRIES = 1000
+# The HTML of an entry is cut here, in characters. Clients are given 50 items in
+# one response, each copied a few times on the way.
+MAX_HTML_CHARS = 1024 * 1024
+
 
 class FeedParseError(Exception):
     pass
@@ -42,6 +50,15 @@ def dedup_key(guid: str | None, link: str | None, title: str, html: str) -> str:
     if link:
         return _hash("link:" + link)
     return _hash("hash:" + title + "\0" + html)
+
+
+def _cut_html(html: str) -> str:
+    if len(html) <= MAX_HTML_CHARS:
+        return html
+    cut = html[:MAX_HTML_CHARS]
+    # Not in the middle of a tag, which would be shown as text.
+    tag = cut.rfind("<")
+    return cut[:tag] if tag > cut.rfind(">") else cut
 
 
 def _timestamp(parsed_time: time.struct_time | None) -> int | None:
@@ -90,7 +107,7 @@ def parse_feed(
         raise FeedParseError(f"not a feed: {reason}")
 
     entries = []
-    for e in d.entries:
+    for e in d.entries[:MAX_ENTRIES]:
         title = e.get("title", "") or ""
         content = e.get("content")
         html = (
@@ -105,10 +122,11 @@ def parse_feed(
         parsed_time = e.get("published_parsed") or e.get("updated_parsed")
         entries.append(
             ParsedEntry(
+                # From the whole HTML: the key must not change with the limit.
                 dedup_key=dedup_key(e.get("id"), link, title, html),
                 title=title,
                 author=e.get("author", "") or "",
-                html=html,
+                html=_cut_html(html),
                 url=link,
                 published=_timestamp(parsed_time),
             )

@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+import ayame.parser
 from ayame.parser import (
     FeedParseError,
     decide_date,
@@ -259,3 +260,30 @@ def test_date_that_cannot_be_a_timestamp_is_no_date():
     first, second = parse_feed(data, "https://s.example/feed", True).entries
     assert first.published is None
     assert second.title == "b"
+
+
+def test_only_the_first_entries_of_a_feed_are_read(monkeypatch):
+    monkeypatch.setattr(ayame.parser, "MAX_ENTRIES", 3)
+    data = rss([{"title": str(n), "guid": str(n)} for n in range(10)])
+    feed = parse_feed(data, "https://s.example/feed", True)
+    assert [e.title for e in feed.entries] == ["0", "1", "2"]
+
+
+@pytest.mark.parametrize(
+    "body, html",
+    [
+        ("<p>12</p>", "<p>12</p>"),
+        ("<p>123</p>", "<p>123"),
+        # Not in the middle of a tag.
+        ("<p>1</p><b>2</b>", "<p>1</p>"),
+        ("<p>12345</p>", "<p>12345"),
+        ("1234567890", "123456789"),
+    ],
+)
+def test_long_html_is_cut(monkeypatch, body, html):
+    monkeypatch.setattr(ayame.parser, "MAX_HTML_CHARS", 9)
+    # No guid and no link: the key is made from the title and the HTML.
+    data = rss([{"title": "a", "body": body}])
+    (entry,) = parse_feed(data, "https://s.example/feed", False).entries
+    assert entry.html == html
+    assert entry.dedup_key == dedup_key(None, "", "a", body)
