@@ -19,6 +19,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from ayame.config import AuthConfig, Config
 from ayame.crawler import LAST_REFRESHED_KEY
 from ayame.db import get_meta
+from ayame.limits import TooLarge, declares_more_than, read_limited
 from ayame.logutil import fields
 
 log = logging.getLogger(__name__)
@@ -32,10 +33,6 @@ ALL_ITEMS_GROUP = 0
 # refuses or reads as another number. 19 digits are enough for any SQLite integer.
 _INT = re.compile(r"-?[0-9]{1,19}")
 SQLITE_INT_MAX = 2**63 - 1
-
-
-class BodyTooLarge(Exception):
-    pass
 
 
 def _int(value: str | None) -> int | None:
@@ -55,19 +52,10 @@ def _ids(value: str | None, limit: int | None = None) -> list[int]:
 
 
 async def read_body(request: Request, limit: int) -> bytes:
-    declared = request.headers.get("content-length", "")
-    if declared.isascii() and declared.isdigit():
-        if len(declared) > 19 or int(declared) > limit:
-            raise BodyTooLarge
-    chunks: list[bytes] = []
-    size = 0
-    # Counted as well: a chunked request does not declare its length.
-    async for chunk in request.stream():
-        size += len(chunk)
-        if size > limit:
-            raise BodyTooLarge
-        chunks.append(chunk)
-    return b"".join(chunks)
+    """Raises TooLarge for a body of more than `limit` bytes."""
+    if declares_more_than(request.headers.get("content-length"), limit):
+        raise TooLarge
+    return await read_limited(request.stream(), limit)
 
 
 async def read_params(request: Request, max_body_bytes: int) -> dict[str, str]:
@@ -101,7 +89,7 @@ class FeverApi:
         try:
             # Read before authentication, so the size is limited for everyone.
             params = await read_params(request, self.config.server.max_body_bytes)
-        except BodyTooLarge:
+        except TooLarge:
             log.warning("fever request too large", extra=fields(client=client))
             return PlainTextResponse("Request body too large", status_code=413)
         log.debug(

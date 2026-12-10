@@ -7,25 +7,30 @@ loopback or private networks. The response body is read up to a size limit.
 """
 
 import asyncio
+import contextlib
 import email.utils
 import http.cookiejar
 import ipaddress
 import logging
 import socket
 import time
+import zlib
 from collections import defaultdict
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 import httpx
 
 from ayame.config import CrawlConfig
+from ayame.limits import TooLarge, declares_more_than, read_limited
 from ayame.logutil import fields
 
 log = logging.getLogger(__name__)
 
 MAX_REDIRECTS = 20
+# The most that one step of decompression may produce.
+INFLATE_STEP = 64 * 1024
 
 # IPv6 ranges that carry an IPv4 address in their last 32 bits: IPv4-compatible
 # and NAT64. The IPv4 address inside is the one that gets checked.
@@ -131,7 +136,12 @@ class Fetcher:
             transport=transport,
             follow_redirects=False,
             timeout=config.timeout_seconds,
-            headers={"User-Agent": config.user_agent, "Connection": "close"},
+            headers={
+                "User-Agent": config.user_agent,
+                "Connection": "close",
+                # What _decoded can decompress.
+                "Accept-Encoding": "gzip, deflate",
+            },
             limits=httpx.Limits(max_keepalive_connections=0),
             cookies=_NoCookies(),
         )
@@ -151,7 +161,10 @@ class Fetcher:
         etag: str | None = None,
         last_modified: str | None = None,
         max_bytes: int | None = None,
+        truncate: bool = False,
     ) -> FetchResult:
+        """A response larger than max_bytes (crawl.max_response_bytes if None) is
+        an error, or with truncate is cut there: its first max_bytes are returned."""
         # Checked here too: the database may hold validators stored before they
         # were checked. Not sent, they are replaced by those of the next response.
         etag, last_modified = (
@@ -179,7 +192,7 @@ class Fetcher:
                     # timeout_seconds limits each read, not the whole response:
                     # a server that sends a byte now and then would never be cut off.
                     async with asyncio.timeout(total):
-                        response = await self._get(url, headers, limit)
+                        response = await self._get(url, headers, limit, truncate)
             except TimeoutError as e:
                 # Not retried: such a server would hold a connection for
                 # max_retries + 1 times as long.
@@ -227,7 +240,9 @@ class Fetcher:
             )
             await self._sleep(wait)
 
-    async def _get(self, url: str, headers: dict[str, str], limit: int) -> _Response:
+    async def _get(
+        self, url: str, headers: dict[str, str], limit: int, truncate: bool
+    ) -> _Response:
         """One GET, following redirects. The body is read only for 2xx."""
         current = httpx.URL(url)
         for _ in range(MAX_REDIRECTS + 1):
@@ -237,7 +252,9 @@ class Fetcher:
             addresses = await self._addresses(current)
             for index, address in enumerate(addresses):
                 try:
-                    result = await self._send(current, address, headers, limit)
+                    result = await self._send(
+                        current, address, headers, limit, truncate
+                    )
                     break
                 except httpx.ConnectError, httpx.ConnectTimeout:
                     # Every address was checked, so the next one is as safe to try.
@@ -269,7 +286,12 @@ class Fetcher:
         return sorted(addresses, key=lambda a: ":" in a)
 
     async def _send(
-        self, url: httpx.URL, address: str, headers: dict[str, str], limit: int
+        self,
+        url: httpx.URL,
+        address: str,
+        headers: dict[str, str],
+        limit: int,
+        truncate: bool,
     ) -> _Response | str:
         """Send to `address` as `url`. Returns the response, or where it redirects to."""
         host = url.raw_host.decode("ascii")
@@ -284,22 +306,78 @@ class Fetcher:
                 return response.headers["location"]
             content = b""
             if response.is_success:
-                content = await self._read(response, limit)
+                content = await self._read(response, limit, truncate)
             return _Response(response.status_code, str(url), response.headers, content)
 
-    async def _read(self, response: httpx.Response, limit: int) -> bytes:
+    async def _read(
+        self, response: httpx.Response, limit: int, truncate: bool
+    ) -> bytes:
         too_large = FetchError(f"response is larger than {limit} bytes")
-        declared = response.headers.get("content-length", "")
-        if declared.isascii() and declared.isdigit():
-            # More than 19 digits does not fit in 64 bits (and int() refuses huge ones).
-            if len(declared) > 19 or int(declared) > limit:
-                raise too_large
-        chunks: list[bytes] = []
-        size = 0
-        # Decompressed bytes are counted, so a small gzip bomb is stopped too.
-        async for chunk in response.aiter_bytes():
-            size += len(chunk)
-            if size > limit:
-                raise too_large
-            chunks.append(chunk)
-        return b"".join(chunks)
+        # With truncate the declared size does not matter: reading stops at the limit.
+        declared = response.headers.get("content-length")
+        if not truncate and declares_more_than(declared, limit):
+            raise too_large
+        try:
+            # Decompressed bytes are counted, so a small gzip bomb is stopped too.
+            async with contextlib.aclosing(_decoded(response)) as chunks:
+                return await read_limited(chunks, limit, truncate)
+        except TooLarge:
+            raise too_large from None
+
+
+class _Inflater:
+    """Decompresses gzip or deflate in steps of at most INFLATE_STEP bytes."""
+
+    def __init__(self, encoding: str):
+        # deflate is zlib-wrapped by the RFC, but some servers send it raw.
+        self._wbits = (
+            [zlib.MAX_WBITS, -zlib.MAX_WBITS]
+            if encoding == "deflate"
+            else [zlib.MAX_WBITS | 16]
+        )
+        self._zlib = zlib.decompressobj(self._wbits.pop(0))
+        self._fed = False
+
+    def feed(self, data: bytes) -> Iterator[bytes]:
+        while True:
+            try:
+                piece = self._zlib.decompress(data, INFLATE_STEP)
+            except zlib.error:
+                # The other form of deflate shows at the very first bytes.
+                if self._fed or not self._wbits:
+                    raise
+                self._zlib = zlib.decompressobj(self._wbits.pop(0))
+                continue
+            self._fed = True
+            if piece:
+                yield piece
+            data = self._zlib.unconsumed_tail
+            # After a full step, more output may be waiting even with no input left.
+            if not data and len(piece) < INFLATE_STEP:
+                return
+
+
+async def _decoded(response: httpx.Response) -> AsyncIterator[bytes]:
+    """The body without its Content-Encoding, in chunks of bounded size.
+
+    httpx is not asked to do this (aiter_bytes): it decompresses each chunk it
+    receives in one piece, and 60 KB of gzip can be 60 MB of zeros. That is in
+    memory before anyone can count it.
+    """
+    encoding = response.headers.get("content-encoding", "").strip().lower()
+    if encoding in ("", "identity"):
+        async for raw in response.aiter_raw():
+            yield raw
+        return
+    if encoding not in ("gzip", "x-gzip", "deflate"):
+        # Only gzip and deflate are asked for (see Accept-Encoding).
+        raise FetchError(f"unsupported Content-Encoding: {encoding}")
+    inflater = _Inflater(encoding)
+    try:
+        # Data that ends early is not an error, as it is not for httpx: what
+        # could be decompressed is returned.
+        async for raw in response.aiter_raw():
+            for piece in inflater.feed(raw):
+                yield piece
+    except zlib.error as e:
+        raise FetchError(f"invalid {encoding} data: {e}") from e

@@ -4,14 +4,17 @@ import logging
 import socket
 import sqlite3
 import threading
+import zlib
 
 import httpx
 import pytest
 
 import ayame.crawler
+import ayame.fetcher
 from ayame.crawler import Crawler
 from ayame.db import get_meta
 from ayame.fetcher import (
+    INFLATE_STEP,
     MAX_REDIRECTS,
     BlockedAddressError,
     Fetcher,
@@ -19,6 +22,7 @@ from ayame.fetcher import (
     is_public_address,
     parse_retry_after,
 )
+from ayame.limits import read_limited
 from ayame.parser import decide_date, is_initially_read, parse_feed
 from ayame.sync import sync_config
 from tests.conftest import Clock, make_config, opml, rss
@@ -32,6 +36,28 @@ def http_date(ts: int) -> str:
     from email.utils import formatdate
 
     return formatdate(ts, usegmt=True)
+
+
+class Body(httpx.AsyncByteStream):
+    def __init__(self, data: bytes):
+        self.data = data
+
+    async def __aiter__(self):
+        yield self.data
+
+
+def unread(response: httpx.Response) -> httpx.Response:
+    """The response as a real connection gives it: not read yet.
+
+    httpx reads a response made from bytes at once, and decompresses it. The
+    fetcher reads the body as it was sent, so it gets that back.
+    """
+    if not isinstance(response.stream, httpx.ByteStream):
+        return response
+    sent = b"".join(response.stream)
+    return httpx.Response(
+        response.status_code, headers=response.headers, stream=Body(sent)
+    )
 
 
 class Server:
@@ -57,9 +83,16 @@ class Server:
         handler = self.routes.get(url)
         if handler is None:
             return httpx.Response(404)
-        if callable(handler):
-            return handler(request)
-        return httpx.Response(200, content=handler)
+        if not callable(handler):
+            return unread(httpx.Response(200, content=handler))
+        response = handler(request)
+        if isinstance(response, httpx.Response):
+            return unread(response)
+
+        async def later():  # the handler is an async function
+            return unread(await response)
+
+        return later()
 
     async def resolve(self, host: str, port: int) -> list[str]:
         if host not in self.dns:
@@ -412,6 +445,144 @@ def test_limit_counts_decompressed_bytes(conn):
     crawler = make_crawler(conn, server, crawl={"max_response_bytes": 1000})
     with pytest.raises(FetchError, match="larger than"):
         run(crawler.fetcher.fetch(FEED))
+
+
+def test_truncate_returns_the_start_of_a_larger_response(conn):
+    server = Server()
+    body = bytes(range(256)) * 40
+    sent = []
+
+    async def endless():
+        while True:
+            sent.append(1)
+            yield body
+
+    server.routes[FEED] = body  # declares its length
+    server.routes["https://s.example/stream"] = lambda r: httpx.Response(
+        200, content=endless()
+    )
+    server.routes["https://s.example/gzip"] = lambda r: httpx.Response(
+        200, content=gzip.compress(body), headers={"Content-Encoding": "gzip"}
+    )
+    crawler = make_crawler(conn, server)
+    for path in ("feed", "stream", "gzip"):
+        result = run(
+            crawler.fetcher.fetch(
+                f"https://s.example/{path}", max_bytes=1000, truncate=True
+            )
+        )
+        assert result.content == body[:1000], path
+    assert len(sent) == 1
+    # A response within the limit is returned whole.
+    result = run(crawler.fetcher.fetch(FEED, max_bytes=len(body), truncate=True))
+    assert result.content == body
+
+
+# --- fetcher: Content-Encoding ---------------------------------------------------
+
+# Longer than several steps of decompression, and not too regular.
+BODY = b"".join(b"%d," % n for n in range(60_000))
+
+
+def raw_deflate(data: bytes) -> bytes:
+    compressor = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+    return compressor.compress(data) + compressor.flush()
+
+
+@pytest.mark.parametrize("chunk_size", [None, 1000])
+@pytest.mark.parametrize(
+    "encoding, encoded",
+    [
+        ("gzip", gzip.compress(BODY)),
+        ("x-gzip", gzip.compress(BODY)),
+        ("GZIP", gzip.compress(BODY)),
+        ("deflate", zlib.compress(BODY)),
+        ("deflate", raw_deflate(BODY)),  # not what the RFC says, but sent
+        ("identity", BODY),
+    ],
+)
+def test_content_encoding(conn, encoding, encoded, chunk_size):
+    assert len(BODY) > 4 * INFLATE_STEP
+    server = Server()
+
+    async def in_chunks():
+        for start in range(0, len(encoded), chunk_size):
+            yield encoded[start : start + chunk_size]
+
+    server.routes[FEED] = lambda r: httpx.Response(
+        200,
+        content=encoded if chunk_size is None else in_chunks(),
+        headers={"Content-Encoding": encoding},
+    )
+    crawler = make_crawler(conn, server)
+    assert run(crawler.fetcher.fetch(FEED)).content == BODY
+    assert server.requests[0].headers["accept-encoding"] == "gzip, deflate"
+
+
+def test_gzip_is_decompressed_in_steps(conn, monkeypatch):
+    # httpx would decompress this chunk in one piece: 60 MB in memory, and only
+    # then the limit is checked.
+    bomb = gzip.compress(b"\0" * 60_000_000)
+    assert len(bomb) < 64 * 1024
+    sizes = []
+
+    async def spy(chunks, limit, truncate=False):
+        async def counted():
+            async for chunk in chunks:
+                sizes.append(len(chunk))
+                yield chunk
+
+        return await read_limited(counted(), limit, truncate)
+
+    monkeypatch.setattr(ayame.fetcher, "read_limited", spy)
+    server = Server()
+    server.routes[FEED] = lambda r: httpx.Response(
+        200, content=bomb, headers={"Content-Encoding": "gzip"}
+    )
+    limit = 1_000_000
+    crawler = make_crawler(conn, server, crawl={"max_response_bytes": limit})
+    with pytest.raises(FetchError, match="larger than"):
+        run(crawler.fetcher.fetch(FEED))
+    assert max(sizes) <= INFLATE_STEP
+    assert limit < sum(sizes) <= limit + INFLATE_STEP
+    assert crawler.sleeps == []
+
+
+@pytest.mark.parametrize("encoding", ["br", "zstd", "gzip, gzip", "compress"])
+def test_unknown_content_encoding_fails_without_retry(conn, encoding):
+    server = Server()
+    server.routes[FEED] = lambda r: httpx.Response(
+        200, content=b"?", headers={"Content-Encoding": encoding}
+    )
+    crawler = make_crawler(conn, server)
+    with pytest.raises(FetchError, match=f"unsupported Content-Encoding: {encoding}"):
+        run(crawler.fetcher.fetch(FEED))
+    assert crawler.sleeps == []
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "deflate"])
+def test_broken_compressed_data_fails_without_retry(conn, encoding):
+    server = Server()
+    # Given as bytes, httpx would decompress them here and raise its own error.
+    server.routes[FEED] = lambda r: httpx.Response(
+        200,
+        stream=Body(b"<rss>not compressed</rss>"),
+        headers={"Content-Encoding": encoding},
+    )
+    crawler = make_crawler(conn, server)
+    with pytest.raises(FetchError, match=f"invalid {encoding} data"):
+        run(crawler.fetcher.fetch(FEED))
+    assert crawler.sleeps == []
+
+
+def test_compressed_data_that_ends_early_gives_what_was_read(conn):
+    server = Server()
+    server.routes[FEED] = lambda r: httpx.Response(
+        200, content=gzip.compress(BODY)[:-1000], headers={"Content-Encoding": "gzip"}
+    )
+    crawler = make_crawler(conn, server)
+    content = run(crawler.fetcher.fetch(FEED)).content
+    assert 0 < len(content) < len(BODY) and BODY.startswith(content)
 
 
 # --- fetcher: redirects -------------------------------------------------------
