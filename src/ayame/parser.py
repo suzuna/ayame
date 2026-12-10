@@ -2,6 +2,7 @@
 
 import calendar
 import hashlib
+import io
 from dataclasses import dataclass
 
 import feedparser
@@ -49,10 +50,12 @@ def parse_feed(
     if content_type:
         # Some feeds declare their encoding only in the HTTP header.
         headers["content-type"] = content_type
-    # Always pass bytes: given a str, feedparser would treat it as a URL and fetch it.
+    # Always as a file object: feedparser fetches a str that is a URL, and opens
+    # a str or bytes that is the path of a file (/dev/zero, a FIFO, a feed on
+    # disk). The body is chosen by the server.
     try:
         d = feedparser.parse(
-            data,
+            io.BytesIO(data),
             response_headers=headers,
             sanitize_html=sanitize,
             resolve_relative_uris=True,

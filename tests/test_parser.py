@@ -242,3 +242,11 @@ def test_character_reference_to_no_character(reference, field, sanitize):
     data = rss([item]).replace(b"<![CDATA[", b"").replace(b"]]>", b"")
     with pytest.raises(FeedParseError, match="cannot be parsed"):
         parse_feed(data, "https://s.example/feed", sanitize)
+
+
+def test_body_that_is_a_file_path_is_not_opened(tmp_path):
+    # feedparser opens what it is given as a file if it can, bytes too.
+    path = tmp_path / "feed.xml"
+    path.write_bytes(rss([{"title": "secret", "guid": "1"}]))
+    with pytest.raises(FeedParseError, match="not a feed"):
+        parse_feed(str(path).encode(), "https://s.example/feed", True)
