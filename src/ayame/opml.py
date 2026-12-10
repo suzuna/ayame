@@ -1,5 +1,6 @@
 """OPML parsing, YAML conversion and export."""
 
+import re
 import sqlite3
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -37,11 +38,38 @@ def _attr(el: ET.Element, name: str) -> str | None:
     return None
 
 
-def parse_opml(data: bytes) -> list[OpmlFeed]:
+_DECLARED_ENCODING = re.compile(
+    rb"""<\?xml[^>]*?\sencoding\s*=\s*["']([A-Za-z][A-Za-z0-9._-]*)["']"""
+)
+
+
+def _decode(data: bytes) -> str:
+    """The text of an OPML in an encoding the XML parser does not read itself."""
+    declared = _DECLARED_ENCODING.match(data)
+    if declared is None:
+        raise OpmlError("invalid OPML: unknown encoding")
+    name = declared[1].decode("ascii")
     try:
-        root = ET.fromstring(data)
-    except ET.ParseError as e:
+        return data.decode(name)
+    except (LookupError, ValueError) as e:  # ValueError: a UnicodeDecodeError
+        raise OpmlError(f"invalid OPML: cannot be read as {name}: {e}") from e
+
+
+def _parse_xml(data: bytes) -> ET.Element:
+    try:
+        try:
+            return ET.fromstring(data)
+        except ValueError, LookupError:
+            # expat reads no multi-byte encoding (Shift_JIS, EUC-JP: a
+            # ValueError), and Python may not know the declared one at all (a
+            # LookupError). Given a str, it does not look at the declaration.
+            return ET.fromstring(_decode(data))
+    except (ET.ParseError, ValueError, LookupError) as e:
         raise OpmlError(f"invalid OPML: {e}") from e
+
+
+def parse_opml(data: bytes) -> list[OpmlFeed]:
+    root = _parse_xml(data)
     if root.tag.lower() != "opml":
         raise OpmlError(f"invalid OPML: root element is <{root.tag}>")
     body = next((c for c in root if c.tag.lower() == "body"), None)

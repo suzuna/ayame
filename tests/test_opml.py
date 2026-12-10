@@ -99,6 +99,40 @@ def test_invalid_opml(data):
         parse_opml(data)
 
 
+def encoded(encoding: str, declared: str | None = None) -> bytes:
+    return (
+        f'<?xml version="1.0" encoding="{declared or encoding}"?>'
+        '<opml version="2.0"><body><outline text="技術">'
+        '<outline text="ブログ" xmlUrl="https://a.example/feed"/>'
+        "</outline></body></opml>"
+    ).encode(encoding)
+
+
+@pytest.mark.parametrize("encoding", ["Shift_JIS", "EUC-JP", "utf-8", "utf-16"])
+def test_opml_in_another_encoding(encoding):
+    # The XML parser reads no multi-byte encoding itself.
+    (feed,) = parse_opml(encoded(encoding))
+    assert (feed.url, feed.title, feed.directory) == (
+        "https://a.example/feed",
+        "ブログ",
+        "技術",
+    )
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        encoded("utf-8", "no-such-encoding"),
+        # Not what it declares.
+        encoded("utf-8", "Shift_JIS"),
+        encoded("Shift_JIS").replace(b"</opml>", b""),
+    ],
+)
+def test_opml_in_an_encoding_that_cannot_be_read_is_invalid(data):
+    with pytest.raises(OpmlError, match="invalid OPML"):
+        parse_opml(data)
+
+
 def nested(depth: int) -> bytes:
     return opml(
         '<outline text="d">' * depth
