@@ -54,6 +54,10 @@ def find_icon_links(html: str, base_url: str) -> list[str]:
     return links
 
 
+def _page_icon_links(content: bytes, base_url: str) -> list[str]:
+    return find_icon_links(content.decode("utf-8", errors="replace"), base_url)
+
+
 def sniff_image_type(data: bytes, content_type: str | None) -> str | None:
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png"
@@ -84,15 +88,16 @@ async def fetch_favicon(
     links: list[str] = []
     try:
         # Only the start of the page is read, whatever its size: the links are
-        # in <head>.
-        page = await fetcher.fetch(
+        # in <head>. The connection slot is kept until the page is parsed, as
+        # for a feed: the icons of every feed are looked for at once, and the
+        # pages would pile up in memory while they wait for a thread.
+        async with fetcher.fetching(
             site_url,
             max_bytes=min(SITE_PAGE_BYTES, fetcher.config.max_response_bytes),
             truncate=True,
-        )
-        text = page.content.decode("utf-8", errors="replace")
-        # In a thread: parsing the page would hold up the Fever API.
-        links = await asyncio.to_thread(find_icon_links, text, page.url)
+        ) as page:
+            # In a thread: parsing the page would hold up the Fever API.
+            links = await asyncio.to_thread(_page_icon_links, page.content, page.url)
     except FetchError as e:
         log.debug("site page unreadable", extra=fields(url=site_url, error=str(e)))
     # The page decides how many links it has and where they point: without a

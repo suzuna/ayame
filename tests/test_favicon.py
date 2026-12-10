@@ -1,6 +1,10 @@
+import asyncio
+import threading
+
 import httpx
 import pytest
 
+import ayame.favicon
 from ayame.favicon import (
     MAX_ICON_LINKS,
     SITE_PAGE_BYTES,
@@ -175,3 +179,44 @@ def test_large_favicon_is_skipped(conn):
     crawler = make_crawler(conn, server, feeds=[FEED], favicon={"max_bytes": 50})
     run(crawler.run())
     assert conn.execute("SELECT data FROM favicons").fetchone()["data"] == small
+
+
+def test_site_pages_do_not_pile_up_while_they_wait_to_be_parsed(conn, monkeypatch):
+    server = Server()
+    sites = [f"https://h{n}.example/" for n in range(10)]
+    for site in sites:
+        server.routes[site + "feed"] = rss([], link=site)
+        server.routes[site] = b'<link rel="icon" href="/i.png">'
+        server.routes[site + "i.png"] = PNG
+    go_on = threading.Event()
+    lock = threading.Lock()
+    parsing = {"now": 0}
+
+    def slow_find(*args):
+        with lock:
+            parsing["now"] += 1
+        go_on.wait(10)
+        with lock:
+            parsing["now"] -= 1
+        return find_icon_links(*args)
+
+    monkeypatch.setattr(ayame.favicon, "find_icon_links", slow_find)
+    crawler = make_crawler(
+        conn, server, feeds=[s + "feed" for s in sites], crawl={"concurrency": 3}
+    )
+
+    async def crawl():
+        task = asyncio.create_task(crawler.run())
+        while parsing["now"] < 3:
+            await asyncio.sleep(0.001)
+        for _ in range(20):  # time to fetch more, if anything allowed it
+            await asyncio.sleep(0.001)
+        pages = [r for r in server.requests if str(r.url) in sites]
+        go_on.set()
+        assert await task
+        return len(pages)
+
+    # A page keeps its connection slot until it is parsed: with every slot
+    # taken, no other page is fetched.
+    assert run(crawl()) == 3
+    assert conn.execute("SELECT COUNT(*) FROM favicons").fetchone()[0] == 10
