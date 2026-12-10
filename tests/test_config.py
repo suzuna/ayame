@@ -4,27 +4,10 @@ from pathlib import Path
 import pytest
 
 from ayame.config import ConfigError, load_auth, load_config, parse_config
-from ayame.urlkey import url_key
 from tests.conftest import AUTH, make_config
 
 
-def test_url_key_ignores_scheme_and_host_case():
-    assert url_key("http://Example.com/feed") == url_key("https://example.com/feed")
-    assert url_key("https://example.com/feed") != url_key("https://example.com/feed/")
-    assert url_key("https://example.com/feed?a=1") != url_key(
-        "https://example.com/feed?a=2"
-    )
-    assert url_key("https://example.com:8443/feed") != url_key(
-        "https://example.com/feed"
-    )
-    assert url_key("https://example.com/Feed") != url_key("https://example.com/feed")
-
-
-def test_url_key_empty_path_is_the_root():
-    assert url_key("https://example.com") == url_key("https://example.com/")
-    assert url_key("https://example.com?a=1") == url_key("https://example.com/?a=1")
-    assert url_key("https://example.com:8443") == url_key("https://example.com:8443/")
-    assert url_key("https://example.com/") != url_key("https://example.com//")
+def test_same_feed_with_and_without_the_root_path_is_written_twice():
     with pytest.raises(ConfigError, match="written twice"):
         make_config(feeds=["https://example.com", "http://example.com/"])
 

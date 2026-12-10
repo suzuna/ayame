@@ -1,6 +1,13 @@
+import httpx
 import pytest
 
-from ayame.favicon import find_icon_links, sniff_image_type
+from ayame.favicon import (
+    MAX_ICON_LINKS,
+    SITE_PAGE_BYTES,
+    find_icon_links,
+    sniff_image_type,
+)
+from tests.conftest import FEED, PNG, Server, make_crawler, rss, run
 
 BASE = "https://s.example/blog/"
 
@@ -82,3 +89,84 @@ SVG = b'<svg xmlns="http://www.w3.org/2000/svg"></svg>'
 )
 def test_sniff_image_type(data, content_type, expected):
     assert sniff_image_type(data, content_type) == expected
+
+
+def test_favicon(conn):
+    server = Server()
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 10
+    server.routes[FEED] = rss([], link="https://s.example/")
+    server.routes["https://s.example/"] = (
+        b'<html><head><link rel="shortcut icon" href="/static/i.png"></head></html>'
+    )
+    server.routes["https://s.example/static/i.png"] = png
+    crawler = make_crawler(conn, server, feeds=[FEED])
+    run(crawler.run())
+    row = conn.execute("SELECT mime, data FROM favicons").fetchone()
+    assert (row["mime"], row["data"]) == ("image/png", png)
+
+
+def test_only_the_first_icon_links_of_a_page_are_tried(conn):
+    # The page decides how many links it has, and which hosts they point to.
+    server = Server()
+    links = "".join(
+        f'<link rel="icon" href="https://victim{n}.example/i.png">'
+        for n in range(10_000)
+    )
+    server.routes[FEED] = rss([], link="https://s.example/")
+    server.routes["https://s.example/"] = f"<html><head>{links}</head>".encode()
+    server.routes["https://s.example/favicon.ico"] = PNG
+    crawler = make_crawler(conn, server, feeds=[FEED])
+    run(crawler.run())
+    icons = [str(r.url) for r in server.requests[2:]]
+    assert icons == [
+        *(f"https://victim{n}.example/i.png" for n in range(MAX_ICON_LINKS)),
+        "https://s.example/favicon.ico",
+    ]
+    assert conn.execute("SELECT data FROM favicons").fetchone()["data"] == PNG
+
+
+def test_only_the_start_of_a_site_page_is_read(conn):
+    server = Server()
+    sent = []
+
+    async def page():
+        yield b'<html><head><link rel="icon" href="/i.png"></head><body>'
+        for n in range(1000):
+            sent.append(n)
+            yield b"x" * 100_000
+
+    server.routes[FEED] = rss([], link="https://s.example/")
+    server.routes["https://s.example/"] = lambda r: httpx.Response(200, content=page())
+    server.routes["https://s.example/i.png"] = PNG
+    crawler = make_crawler(conn, server, feeds=[FEED])
+    run(crawler.run())
+    # 100 MB, more than max_response_bytes: its start is enough to find the icon.
+    assert conn.execute("SELECT data FROM favicons").fetchone()["data"] == PNG
+    assert len(sent) * 100_000 <= SITE_PAGE_BYTES + 100_000
+
+
+def test_icon_link_that_cannot_be_read_does_not_stop_the_others(conn, caplog):
+    server = Server()
+    server.routes[FEED] = rss([], link="https://s.example/")
+    server.routes["https://s.example/"] = (
+        b'<link rel="icon" href="http://[::1/i.png"><link rel="icon" href="/i.png">'
+    )
+    server.routes["https://s.example/i.png"] = PNG
+    crawler = make_crawler(conn, server, feeds=[FEED])
+    run(crawler.run())
+    assert conn.execute("SELECT data FROM favicons").fetchone()["data"] == PNG
+    assert "unexpected error" not in caplog.text
+
+
+def test_large_favicon_is_skipped(conn):
+    server = Server()
+    small = b"\x89PNG\r\n\x1a\n" + b"0" * 10
+    server.routes[FEED] = rss([], link="https://s.example/")
+    server.routes["https://s.example/"] = (
+        b'<html><head><link rel="icon" href="/big.png"></head></html>'
+    )
+    server.routes["https://s.example/big.png"] = b"\x89PNG\r\n\x1a\n" + b"0" * 100
+    server.routes["https://s.example/favicon.ico"] = small
+    crawler = make_crawler(conn, server, feeds=[FEED], favicon={"max_bytes": 50})
+    run(crawler.run())
+    assert conn.execute("SELECT data FROM favicons").fetchone()["data"] == small
