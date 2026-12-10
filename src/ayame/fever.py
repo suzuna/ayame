@@ -130,9 +130,9 @@ class FeverApi:
 
         if "groups" in params:
             reply["groups"] = self.groups()
-            reply["feeds_groups"] = self.feeds_groups()
         if "feeds" in params:
             reply["feeds"] = self.feeds()
+        if "groups" in params or "feeds" in params:
             reply["feeds_groups"] = self.feeds_groups()
         if "favicons" in params:
             reply["favicons"] = self.favicons()

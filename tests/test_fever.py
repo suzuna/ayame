@@ -5,6 +5,7 @@ from starlette.testclient import TestClient
 
 from ayame.app import create_app
 from ayame.db import set_meta
+from ayame.fever import FeverApi
 from tests.conftest import AUTH, make_config
 
 NOW = 1_800_000_000
@@ -61,6 +62,21 @@ def test_auth_ok(client):
 def test_api_key_case_insensitive(client):
     key = AUTH.api_key.upper()
     assert client.post("/fever/?api", data={"api_key": key}).json()["auth"] == 1
+
+
+@pytest.mark.parametrize("request_", ["groups", "feeds", "groups&feeds"])
+def test_feeds_groups_come_with_groups_and_with_feeds(client, monkeypatch, request_):
+    calls = []
+    feeds_groups = FeverApi.feeds_groups
+
+    def counted(self):
+        calls.append(1)
+        return feeds_groups(self)
+
+    monkeypatch.setattr(FeverApi, "feeds_groups", counted)
+    body = api(client, request_)
+    assert [g["feed_ids"] for g in body["feeds_groups"]] != []
+    assert len(calls) == 1  # once, also when both are asked for
 
 
 def test_groups_and_feeds(client, app):
