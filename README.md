@@ -69,6 +69,8 @@ rss.example.com {
 
 A failed login is logged as `fever auth failed` with the `client` address, which tools such as fail2ban can act on. Behind a reverse proxy, that address is taken from `X-Forwarded-For`, but only when the request comes from a proxy listed in `server.forwarded_allow_ips` (`127.0.0.1,::1` by default). In Docker, the proxy on the host usually reaches ayame from another address, such as the gateway of the Docker network: if `client` shows the same address for every request, add that address (or its network, e.g. `172.16.0.0/12`) to the list.
 
+ayame itself does not limit failed logins: anyone who can reach it can try any number of keys, and each attempt makes it read a request body of up to `server.max_body_bytes` and write a log line. If you expose ayame to the internet, also block clients that keep failing, with fail2ban on that log line or with the rate limiting of your reverse proxy. Limit failures rather than all requests if you can, or allow generous bursts: an RSS app sends many requests in a short time when it syncs.
+
 ## Configuration
 
 The configuration is split into two files in the same directory:
