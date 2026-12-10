@@ -4,7 +4,9 @@ import logging
 import socket
 import sqlite3
 import threading
+import xml.etree.ElementTree as ET
 import zlib
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -26,7 +28,7 @@ from ayame.fetcher import (
 )
 from ayame.limits import read_limited
 from ayame.opml import parse_opml
-from ayame.parser import decide_date, is_initially_read, parse_feed
+from ayame.parser import FeedParseError, decide_date, is_initially_read, parse_feed
 from ayame.sync import sync_config
 from tests.conftest import Clock, make_config, opml, rss
 
@@ -174,6 +176,124 @@ def test_sanitize_and_absolute_urls():
     assert 'src="https://s.example/i.png"' in html
     raw = parse_feed(data, "https://s.example/feed", False).entries[0].html
     assert "<script" in raw
+
+
+ATOM = b"""<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Atom Feed</title>
+  <link rel="self" href="https://s.example/atom.xml"/>
+  <link rel="alternate" href="https://s.example/"/>
+  <entry>
+    <id>urn:uuid:1</id>
+    <title>First</title>
+    <link rel="alternate" href="/posts/1"/>
+    <author><name>Alice</name></author>
+    <published>2026-12-01T00:00:00Z</published>
+    <updated>2026-12-02T00:00:00Z</updated>
+    <content type="html">&lt;p&gt;Hello &lt;a href="/x"&gt;x&lt;/a&gt;&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <id>urn:uuid:2</id>
+    <title>Second</title>
+    <updated>2026-12-03T12:00:00+09:00</updated>
+    <summary>Only a summary</summary>
+  </entry>
+</feed>"""
+
+
+def utc(*date) -> int:
+    return int(datetime(*date, tzinfo=UTC).timestamp())
+
+
+def test_atom():
+    feed = parse_feed(ATOM, "https://s.example/atom.xml", True)
+    assert (feed.title, feed.site_url) == ("Atom Feed", "https://s.example/")
+    first, second = feed.entries
+    assert (first.title, first.author) == ("First", "Alice")
+    assert first.url == "https://s.example/posts/1"
+    assert first.html == '<p>Hello <a href="https://s.example/x">x</a></p>'
+    # The date it was published, not the one it was last updated.
+    assert first.published == utc(2026, 12, 1)
+    assert (second.author, second.html) == ("", "Only a summary")
+    assert second.published == utc(2026, 12, 3, 3)
+    assert first.dedup_key != second.dedup_key
+
+
+# feedparser warns that it will stop reading `updated` as `published`. parse_feed
+# asks for both, so it does not depend on that.
+@pytest.mark.filterwarnings("ignore:To avoid breaking existing software")
+def test_entry_without_a_date():
+    data = rss(
+        [
+            {"title": "none", "guid": "1"},
+            {"title": "unreadable", "guid": "2", "date": "the day before yesterday"},
+        ]
+    )
+    feed = parse_feed(data, "https://s.example/feed", True)
+    assert [e.published for e in feed.entries] == [None, None]
+
+
+@pytest.mark.parametrize(
+    "data, title",
+    [
+        # Cut off in the middle of the second item.
+        (rss([{"title": "a", "guid": "1"}, {"title": "b", "guid": "2"}])[:-60], "a"),
+        # An entity of HTML, which XML does not know.
+        (rss([{"title": "a&nbsp;b", "guid": "1"}]), "a\xa0b"),
+        # An element that is never closed.
+        (rss([{"title": "a", "guid": "1"}]).replace(b"</channel>", b"<oops>"), "a"),
+    ],
+)
+def test_broken_feed_whose_entries_can_be_read(data, title):
+    with pytest.raises(ET.ParseError):
+        ET.fromstring(data)  # not well-formed XML
+    feed = parse_feed(data, "https://s.example/feed", True)
+    assert feed.title == "Feed"
+    assert feed.entries[0].title == title
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"this is not a feed",
+        b"<html><head></head><body><p>Not found</p></body></html>",
+        b'{"version": "https://jsonfeed.org/version/1.1", "items": []}',
+    ],
+)
+def test_not_a_feed(data):
+    with pytest.raises(FeedParseError, match="not a feed"):
+        parse_feed(data, "https://s.example/feed", True)
+
+
+BAD_REFERENCES = ["&#xD800;", "&#55296;", "&#xD83D;&#xDE00;", "&#x110000;"]
+
+
+@pytest.mark.parametrize("sanitize", [True, False])
+@pytest.mark.parametrize("field", ["title", "guid", "body"])
+@pytest.mark.parametrize("reference", BAD_REFERENCES)
+def test_character_reference_to_no_character(reference, field, sanitize):
+    # feedparser raises on these: a UnicodeEncodeError for a surrogate, a
+    # ValueError beyond U+10FFFF.
+    item = {"title": "a", "guid": "1", field: f"x{reference}y"}
+    data = rss([item]).replace(b"<![CDATA[", b"").replace(b"]]>", b"")
+    with pytest.raises(FeedParseError, match="cannot be parsed"):
+        parse_feed(data, "https://s.example/feed", sanitize)
+
+
+def test_feed_with_a_bad_character_reference_fails_without_a_traceback(conn, caplog):
+    server = Server()
+    other = "https://t.example/feed"
+    server.routes[FEED] = rss([{"title": "x&#xD800;y", "guid": "1"}])
+    server.routes[other] = rss([{"title": "b", "guid": "1"}])
+    crawler = make_crawler(
+        conn, server, feeds=[FEED, other], favicon={"enabled": False}
+    )
+    assert run(crawler.run())
+    errors = dict(conn.execute("SELECT url, last_error FROM feeds"))
+    assert errors[FEED].startswith("cannot be parsed: UnicodeEncodeError")
+    assert errors[other] is None
+    assert "unexpected error" not in caplog.text
+    assert [r["title"] for r in items(conn)] == ["b"]
 
 
 # --- fetcher ----------------------------------------------------------------

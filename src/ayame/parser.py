@@ -48,12 +48,18 @@ def parse_feed(
         # Some feeds declare their encoding only in the HTTP header.
         headers["content-type"] = content_type
     # Always pass bytes: given a str, feedparser would treat it as a URL and fetch it.
-    d = feedparser.parse(
-        data,
-        response_headers=headers,
-        sanitize_html=sanitize,
-        resolve_relative_uris=True,
-    )
+    try:
+        d = feedparser.parse(
+            data,
+            response_headers=headers,
+            sanitize_html=sanitize,
+            resolve_relative_uris=True,
+        )
+    except ValueError as e:
+        # feedparser forgives most broken feeds, but not a character reference
+        # to a surrogate (&#xD800;, a UnicodeEncodeError) or to no character at
+        # all (&#x110000;).
+        raise FeedParseError(f"cannot be parsed: {type(e).__name__}: {e}") from e
     if d.bozo and not d.entries and not d.feed.get("title"):
         raise FeedParseError(f"not a feed: {d.get('bozo_exception')}")
 
