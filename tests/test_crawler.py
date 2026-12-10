@@ -147,6 +147,9 @@ def test_parse_retry_after():
     assert parse_retry_after("120", NOW) == 120
     assert parse_retry_after(http_date(NOW + 60), NOW) == pytest.approx(60, abs=1)
     assert parse_retry_after("garbage", NOW) is None
+    # str.isdigit() accepts these, float() refuses the first.
+    assert parse_retry_after("²", NOW) is None
+    assert parse_retry_after("１２", NOW) is None
 
 
 def run(coro):
@@ -229,6 +232,138 @@ def test_invalid_url_is_a_fetch_error(conn, url):
     with pytest.raises(FetchError):
         run(crawler.fetcher.fetch(url))
     assert crawler.sleeps == []
+
+
+# --- fetcher: time limit ------------------------------------------------------
+
+
+async def hang(request):
+    await asyncio.sleep(3600)
+
+
+def test_server_that_never_answers_is_given_up_without_retry(conn):
+    server = Server()
+    server.routes[FEED] = hang
+    crawler = make_crawler(conn, server, crawl={"total_timeout_seconds": 0.05})
+    with pytest.raises(FetchError, match="no complete response in 0.05 seconds"):
+        run(crawler.fetcher.fetch(FEED))
+    assert crawler.sleeps == []
+    assert len(server.requests) == 1
+
+
+def test_response_sent_bit_by_bit_is_cut_off(conn):
+    server = Server()
+    sent = []
+
+    async def body():
+        while True:
+            sent.append(1)
+            yield b"x"
+            # Far shorter than timeout_seconds: no single read times out.
+            await asyncio.sleep(0.01)
+
+    server.routes[FEED] = lambda r: httpx.Response(200, content=body())
+    crawler = make_crawler(conn, server, crawl={"total_timeout_seconds": 0.1})
+    with pytest.raises(FetchError, match="no complete response"):
+        run(crawler.fetcher.fetch(FEED))
+    assert 1 <= len(sent) < 100
+    assert crawler.sleeps == []
+
+
+def test_time_limit_covers_redirects(conn):
+    server = Server()
+
+    async def slow_redirect(request):
+        await asyncio.sleep(0.04)
+        return httpx.Response(302, headers={"Location": "/feed"})
+
+    server.routes[FEED] = slow_redirect
+    crawler = make_crawler(conn, server, crawl={"total_timeout_seconds": 0.1})
+    with pytest.raises(FetchError, match="no complete response"):
+        run(crawler.fetcher.fetch(FEED))
+    assert 1 < len(server.requests) < MAX_REDIRECTS
+
+
+def test_slow_feed_fails_and_later_crawls_run(conn):
+    server = Server()
+    other = "https://t.example/feed"
+    server.routes[FEED] = hang
+    server.routes[other] = rss([{"title": "b", "guid": "1"}])
+    crawler = make_crawler(
+        conn,
+        server,
+        feeds=[FEED, other],
+        crawl={"total_timeout_seconds": 0.05},
+        favicon={"enabled": False},
+    )
+    assert run(crawler.run())
+    errors = dict(conn.execute("SELECT url, last_error FROM feeds"))
+    assert "no complete response" in errors[FEED]
+    assert errors[other] is None
+    assert len(items(conn)) == 1
+    # The crawl ended, so the next one is not skipped as "still running".
+    assert run(crawler.run())
+
+
+# --- fetcher: validators ------------------------------------------------------
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "latin-1"])
+def test_validator_that_is_not_ascii_is_not_kept(conn, encoding):
+    # httpx could not send it back: every later fetch would fail before the request.
+    server = Server()
+    modified = http_date(NOW)
+    server.routes[FEED] = lambda r: httpx.Response(
+        200,
+        content=rss([{"title": "a", "guid": "1"}]),
+        headers=[
+            (b"ETag", '"café"'.encode(encoding)),
+            (b"Last-Modified", modified.encode()),
+        ],
+    )
+    crawler = make_crawler(conn, server, feeds=[FEED], favicon={"enabled": False})
+    run(crawler.run())
+    run(crawler.run())
+    row = conn.execute(
+        "SELECT etag, last_modified, last_error, fetch_seq FROM feeds"
+    ).fetchone()
+    assert tuple(row) == (None, modified, None, 2)
+    assert "if-none-match" not in server.requests[1].headers
+    assert server.requests[1].headers["if-modified-since"] == modified
+
+
+def test_stored_validator_that_is_not_ascii_is_not_sent(conn):
+    # A database written before validators were checked.
+    server = Server()
+    server.routes[FEED] = lambda r: httpx.Response(
+        200, content=rss([{"title": "a", "guid": "1"}]), headers={"ETag": '"v2"'}
+    )
+    server.routes[OPML_URL] = opml(
+        '<outline text="X" xmlUrl="https://x.example/feed"/>'
+    )
+    crawler = make_crawler(
+        conn,
+        server,
+        feeds=[FEED],
+        dynamic_opml=[{"url": OPML_URL}],
+        favicon={"enabled": False},
+    )
+    conn.execute("UPDATE feeds SET etag = ?, last_modified = ?", ('"café"', "火曜日"))
+    conn.execute(
+        "INSERT INTO opml_cache (url, etag, last_modified) VALUES (?, ?, ?)",
+        (OPML_URL, '"café"', "火曜日"),
+    )
+    assert run(crawler.run())
+    for request in server.requests:
+        assert "if-none-match" not in request.headers
+        assert "if-modified-since" not in request.headers
+    row = conn.execute(
+        "SELECT etag, last_modified, last_error FROM feeds WHERE url = ?", (FEED,)
+    ).fetchone()
+    assert tuple(row) == ('"v2"', None, None)
+    cached = conn.execute("SELECT etag, last_modified FROM opml_cache").fetchone()
+    assert tuple(cached) == (None, None)
+    assert opml_feeds(conn) == [FEED, "https://x.example/feed"]
 
 
 # --- fetcher: size limit ------------------------------------------------------
@@ -423,6 +558,25 @@ def test_request_goes_to_the_checked_address(conn):
     server.routes["http://s.example/plain"] = b"ok"
     run(crawler.fetcher.fetch("http://s.example/plain"))
     assert server.sni[-1] is None
+
+
+def test_ipv6_address(conn):
+    server = Server()
+    address = "2606:4700:4700::1111"
+    literal = f"http://[{address}]:8080/feed"
+    named = "https://six.example/feed"
+    server.dns["six.example"] = [address]
+    server.routes[literal] = b"literal"
+    server.routes[named] = b"named"
+    crawler = make_crawler(conn, server)
+
+    result = run(crawler.fetcher.fetch(literal))
+    assert (result.content, result.url) == (b"literal", literal)
+    assert server.requests[0].headers["host"] == f"[{address}]:8080"
+
+    assert run(crawler.fetcher.fetch(named)).content == b"named"
+    assert server.connected == [address, address]
+    assert server.sni == [None, "six.example"]
 
 
 def test_next_address_is_tried_when_one_does_not_connect(conn):

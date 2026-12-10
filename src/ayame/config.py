@@ -77,7 +77,10 @@ class CrawlConfig:
     timezone: str = "UTC"
     concurrency: int = 10
     per_host_concurrency: int = 2
+    # For each step of a request: connecting, and every read of the response.
     timeout_seconds: float = 30.0
+    # For one request as a whole, redirects included. Not retried when it runs out.
+    total_timeout_seconds: float = 120.0
     max_retries: int = 3
     backoff_base_seconds: float = 1.0
     max_retry_after_seconds: float = 300.0
@@ -467,6 +470,7 @@ def _validate(config: Config) -> None:
         "crawl.concurrency": c.concurrency,
         "crawl.per_host_concurrency": c.per_host_concurrency,
         "crawl.timeout_seconds": c.timeout_seconds,
+        "crawl.total_timeout_seconds": c.total_timeout_seconds,
         "crawl.max_response_bytes": c.max_response_bytes,
         "favicon.max_bytes": config.favicon.max_bytes,
         "server.max_body_bytes": config.server.max_body_bytes,

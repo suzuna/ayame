@@ -12,7 +12,8 @@ crawl:
   timezone: UTC # time zone for the cron expression (e.g. Asia/Tokyo)
   concurrency: 10 # concurrent connections in total
   per_host_concurrency: 2 # concurrent connections per host
-  timeout_seconds: 30
+  timeout_seconds: 30 # for each step: connecting, and every read of the response
+  total_timeout_seconds: 120 # for one request as a whole. Not retried when it runs out
   max_retries: 3 # retries on 5xx, timeout and 429
   backoff_base_seconds: 1 # waits 1, 2, 4 seconds...
   max_retry_after_seconds: 300 # give up this time if Retry-After is longer

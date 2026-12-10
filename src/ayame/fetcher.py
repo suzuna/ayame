@@ -75,13 +75,23 @@ def parse_retry_after(value: str | None, now: float) -> float | None:
     if not value:
         return None
     value = value.strip()
-    if value.isdigit():
+    # ASCII digits only: str.isdigit() also accepts "²", which float() refuses.
+    if value.isascii() and value.isdigit():
         return float(value)
     try:
         when = email.utils.parsedate_to_datetime(value)
     except TypeError, ValueError:
         return None
     return max(0.0, when.timestamp() - now)
+
+
+def sendable_validator(value: str | None) -> str | None:
+    """An ETag or Last-Modified that can be sent back, or None.
+
+    httpx reads a header value as UTF-8 or Latin-1 but sends only ASCII, so any
+    other value would make every later request fail before it is sent.
+    """
+    return value if value and value.isascii() else None
 
 
 def is_public_address(address: str) -> bool:
@@ -142,12 +152,19 @@ class Fetcher:
         last_modified: str | None = None,
         max_bytes: int | None = None,
     ) -> FetchResult:
+        # Checked here too: the database may hold validators stored before they
+        # were checked. Not sent, they are replaced by those of the next response.
+        etag, last_modified = (
+            sendable_validator(etag),
+            sendable_validator(last_modified),
+        )
         headers = {}
         if etag:
             headers["If-None-Match"] = etag
         if last_modified:
             headers["If-Modified-Since"] = last_modified
         limit = self.config.max_response_bytes if max_bytes is None else max_bytes
+        total = self.config.total_timeout_seconds
         try:
             host = (urlsplit(url).hostname or "").lower()
         except ValueError as e:
@@ -159,10 +176,18 @@ class Fetcher:
             try:
                 # Host first, so tasks queued for a busy host do not hold global slots.
                 async with self._hosts[host], self._global:
-                    response = await self._get(url, headers, limit)
+                    # timeout_seconds limits each read, not the whole response:
+                    # a server that sends a byte now and then would never be cut off.
+                    async with asyncio.timeout(total):
+                        response = await self._get(url, headers, limit)
+            except TimeoutError as e:
+                # Not retried: such a server would hold a connection for
+                # max_retries + 1 times as long.
+                raise FetchError(f"no complete response in {total:g} seconds") from e
             except (httpx.TransportError, socket.gaierror) as e:
                 reason = f"{type(e).__name__}: {e}"
-            except (httpx.HTTPError, httpx.InvalidURL) as e:
+            except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as e:
+                # UnicodeError: a header that cannot be sent as ASCII.
                 raise FetchError(f"{type(e).__name__}: {e}") from e
             else:
                 status = response.status
@@ -176,8 +201,8 @@ class Fetcher:
                         response.content,
                         response.url,
                         response.headers.get("content-type"),
-                        response.headers.get("etag"),
-                        response.headers.get("last-modified"),
+                        sendable_validator(response.headers.get("etag")),
+                        sendable_validator(response.headers.get("last-modified")),
                     )
                 reason = f"HTTP {status}"
                 if status == 429:
