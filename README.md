@@ -59,17 +59,7 @@ Restart after changing either file.
 docker compose restart
 ```
 
-Fever API authentication only sends an MD5 of your email and password on every request. If you expose ayame to the internet, always put an HTTPS reverse proxy in front of it. `compose.yaml` publishes the port on `127.0.0.1` only, so ayame cannot be reached directly from outside the host. For example, with Caddy on the same host:
-
-```
-rss.example.com {
-    reverse_proxy 127.0.0.1:8080
-}
-```
-
-A failed login is logged as `fever auth failed` with the `client` address, which tools such as fail2ban can act on. Behind a reverse proxy, that address is taken from `X-Forwarded-For`, but only when the request comes from a proxy listed in `server.forwarded_allow_ips` (`127.0.0.1,::1` by default). In Docker, the proxy on the host usually reaches ayame from another address, such as the gateway of the Docker network: if `client` shows the same address for every request, add that address (or its network, e.g. `172.16.0.0/12`) to the list.
-
-ayame itself does not limit failed logins: anyone who can reach it can try any number of keys, and each attempt makes it read a request body of up to `server.max_body_bytes` and write a log line. If you expose ayame to the internet, also block clients that keep failing, with fail2ban on that log line or with the rate limiting of your reverse proxy. Limit failures rather than all requests if you can, or allow generous bursts: an RSS app sends many requests in a short time when it syncs.
+`compose.yaml` publishes the port on `127.0.0.1` only, so ayame cannot be reached from outside the host. Before you open it to the internet, read [Exposing ayame to the internet](#exposing-ayame-to-the-internet).
 
 ## Configuration
 
@@ -127,6 +117,20 @@ rules:
 - `read` applies only when an item first arrives, so items you mark unread stay unread, and a new rule does not touch items already stored.
 - `hide` is computed again for every item at startup and after each crawl, so removing a rule shows its items again. Starred items are never hidden.
 
+## Exposing ayame to the internet
+
+Fever API authentication only sends an MD5 of your email and password on every request. If you expose ayame to the internet, always put an HTTPS reverse proxy in front of it. `compose.yaml` publishes the port on `127.0.0.1` only, so ayame cannot be reached directly from outside the host. For example, with Caddy on the same host:
+
+```
+rss.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+A failed login is logged as `fever auth failed` with the `client` address, which tools such as fail2ban can act on. Behind a reverse proxy, that address is taken from `X-Forwarded-For`, but only when the request comes from a proxy listed in `server.forwarded_allow_ips` (`127.0.0.1,::1` by default). In Docker, the proxy on the host usually reaches ayame from another address, such as the gateway of the Docker network: if `client` shows the same address for every request, add that address (or its network, e.g. `172.16.0.0/12`) to the list.
+
+ayame itself does not limit failed logins: anyone who can reach it can try any number of keys, and each attempt makes it read a request body of up to `server.max_body_bytes` and write a log line. If you expose ayame to the internet, also block clients that keep failing, with fail2ban on that log line or with the rate limiting of your reverse proxy. Limit failures rather than all requests if you can, or allow generous bursts: an RSS app sends many requests in a short time when it syncs.
+
 ## Client setup
 
 In your RSS app, add a Fever account with:
@@ -134,7 +138,7 @@ In your RSS app, add a Fever account with:
 - Server: `https://rss.example.com/fever/`, where `rss.example.com` is the host name of your reverse proxy. `/fever` without the trailing slash works too
 - Email and password: the values of `AYAME_EMAIL` and `AYAME_PASSWORD`
 
-Apps may label the fields differently.
+Apps may label the fields differently. Tested with Reeder Classic.
 
 ## OPML
 
