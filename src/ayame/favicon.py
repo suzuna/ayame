@@ -1,13 +1,20 @@
 """Finding and fetching favicons."""
 
+import asyncio
 import logging
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 
 from ayame.fetcher import Fetcher, FetchError
 from ayame.logutil import fields
+from ayame.urlkey import is_http_url
 
 log = logging.getLogger(__name__)
+
+# How much of a site page is read to find its icon links.
+SITE_PAGE_BYTES = 1024 * 1024
+# How many of those links are tried, before /favicon.ico.
+MAX_ICON_LINKS = 4
 
 
 class _IconLinkParser(HTMLParser):
@@ -25,12 +32,23 @@ class _IconLinkParser(HTMLParser):
 
 
 def find_icon_links(html: str, base_url: str) -> list[str]:
+    """The icons the page links to, as absolute http(s) URLs, in page order."""
     parser = _IconLinkParser()
     try:
         parser.feed(html)
     except Exception:  # broken HTML should not stop the fallback
         pass
-    return [urljoin(base_url, href) for href in parser.hrefs]
+    links: list[str] = []
+    for href in parser.hrefs:
+        try:
+            url = urljoin(base_url, href)
+        except ValueError:  # such as "http://[::1": the other links are still good
+            continue
+        # A data: URL, for one, cannot be fetched, and would only take the
+        # place of a link that can.
+        if is_http_url(url):
+            links.append(url)
+    return links
 
 
 def sniff_image_type(data: bytes, content_type: str | None) -> str | None:
@@ -58,13 +76,23 @@ async def fetch_favicon(
     fetcher: Fetcher, site_url: str, max_bytes: int
 ) -> tuple[str, bytes] | None:
     """Icons larger than max_bytes are skipped: clients download every icon at once."""
-    candidates: list[str] = []
+    links: list[str] = []
     try:
-        page = await fetcher.fetch(site_url)
+        # Only the start of the page is read, whatever its size: the links are
+        # in <head>.
+        page = await fetcher.fetch(
+            site_url,
+            max_bytes=min(SITE_PAGE_BYTES, fetcher.config.max_response_bytes),
+            truncate=True,
+        )
         text = page.content.decode("utf-8", errors="replace")
-        candidates.extend(find_icon_links(text, page.url))
+        # In a thread: parsing the page would hold up the Fever API.
+        links = await asyncio.to_thread(find_icon_links, text, page.url)
     except FetchError as e:
         log.debug("site page unreadable", extra=fields(url=site_url, error=str(e)))
+    # The page decides how many links it has and where they point: without a
+    # limit, it could make ayame send any number of requests to any host.
+    candidates = list(dict.fromkeys(links))[:MAX_ICON_LINKS]
     parts = urlsplit(site_url)
     candidates.append(f"{parts.scheme}://{parts.netloc}/favicon.ico")
 

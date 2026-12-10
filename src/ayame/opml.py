@@ -13,6 +13,10 @@ class OpmlError(Exception):
     pass
 
 
+# Folders inside folders. Readers nest a few levels at most.
+MAX_DEPTH = 50
+
+
 @dataclass(frozen=True)
 class OpmlFeed:
     url: str
@@ -46,7 +50,13 @@ def parse_opml(data: bytes) -> list[OpmlFeed]:
 
     result: list[OpmlFeed] = []
 
-    def walk(el: ET.Element, folders: tuple[str, ...]) -> None:
+    def walk(el: ET.Element, folders: tuple[str, ...], depth: int) -> None:
+        # A limit, not a loop instead of the recursion: `folders` grows with the
+        # depth, so thousands of levels would also take memory by their square.
+        if depth > MAX_DEPTH:
+            raise OpmlError(
+                f"invalid OPML: outlines are nested more than {MAX_DEPTH} deep"
+            )
         for child in el:
             if child.tag.lower() != "outline":
                 continue
@@ -60,9 +70,9 @@ def parse_opml(data: bytes) -> list[OpmlFeed]:
                     )
             else:
                 folder = (name or "").strip()
-                walk(child, folders + (folder,) if folder else folders)
+                walk(child, folders + (folder,) if folder else folders, depth + 1)
 
-    walk(body, ())
+    walk(body, (), 0)
     return result
 
 

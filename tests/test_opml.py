@@ -5,6 +5,7 @@ import yaml
 
 from ayame.config import parse_config
 from ayame.opml import (
+    MAX_DEPTH,
     OpmlError,
     OpmlFeed,
     dedupe,
@@ -96,6 +97,36 @@ def test_cli_import_opml_no_titles(tmp_path, capsys):
 def test_invalid_opml(data):
     with pytest.raises(OpmlError):
         parse_opml(data)
+
+
+def nested(depth: int) -> bytes:
+    return opml(
+        '<outline text="d">' * depth
+        + '<outline text="X" xmlUrl="https://x.example/feed"/>'
+        + "</outline>" * depth
+    )
+
+
+def test_folders_nested_up_to_the_limit():
+    [feed] = parse_opml(nested(MAX_DEPTH))
+    assert feed.folders == ("d",) * MAX_DEPTH
+
+
+@pytest.mark.parametrize("depth", [MAX_DEPTH + 1, 2000, 100_000])
+def test_folders_nested_too_deeply_are_an_error(depth):
+    # Used to end in a RecursionError.
+    with pytest.raises(OpmlError, match=f"nested more than {MAX_DEPTH} deep"):
+        parse_opml(nested(depth))
+
+
+def test_cli_import_opml_reports_invalid_opml(tmp_path, capsys):
+    from ayame.cli import main
+
+    path = tmp_path / "subscriptions.opml"
+    path.write_bytes(nested(2000))
+    assert main(["import-opml", str(path)]) == 1
+    captured = capsys.readouterr()
+    assert captured.err.startswith("error: invalid OPML") and captured.out == ""
 
 
 def test_export_roundtrip(conn):

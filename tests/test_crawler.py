@@ -10,9 +10,11 @@ import httpx
 import pytest
 
 import ayame.crawler
+import ayame.favicon
 import ayame.fetcher
 from ayame.crawler import PARSE_CONCURRENCY, Crawler
 from ayame.db import get_meta
+from ayame.favicon import MAX_ICON_LINKS, SITE_PAGE_BYTES, find_icon_links
 from ayame.fetcher import (
     INFLATE_STEP,
     MAX_REDIRECTS,
@@ -23,6 +25,7 @@ from ayame.fetcher import (
     parse_retry_after,
 )
 from ayame.limits import read_limited
+from ayame.opml import parse_opml
 from ayame.parser import decide_date, is_initially_read, parse_feed
 from ayame.sync import sync_config
 from tests.conftest import Clock, make_config, opml, rss
@@ -1032,6 +1035,86 @@ def test_favicon(conn):
     assert (row["mime"], row["data"]) == ("image/png", png)
 
 
+PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 10
+
+
+def test_only_the_first_icon_links_of_a_page_are_tried(conn):
+    # The page decides how many links it has, and which hosts they point to.
+    server = Server()
+    links = "".join(
+        f'<link rel="icon" href="https://victim{n}.example/i.png">'
+        for n in range(10_000)
+    )
+    server.routes[FEED] = rss([], link="https://s.example/")
+    server.routes["https://s.example/"] = f"<html><head>{links}</head>".encode()
+    server.routes["https://s.example/favicon.ico"] = PNG
+    crawler = make_crawler(conn, server, feeds=[FEED])
+    run(crawler.run())
+    icons = [str(r.url) for r in server.requests[2:]]
+    assert icons == [
+        *(f"https://victim{n}.example/i.png" for n in range(MAX_ICON_LINKS)),
+        "https://s.example/favicon.ico",
+    ]
+    assert conn.execute("SELECT data FROM favicons").fetchone()["data"] == PNG
+
+
+def test_only_the_start_of_a_site_page_is_read(conn):
+    server = Server()
+    sent = []
+
+    async def page():
+        yield b'<html><head><link rel="icon" href="/i.png"></head><body>'
+        for n in range(1000):
+            sent.append(n)
+            yield b"x" * 100_000
+
+    server.routes[FEED] = rss([], link="https://s.example/")
+    server.routes["https://s.example/"] = lambda r: httpx.Response(200, content=page())
+    server.routes["https://s.example/i.png"] = PNG
+    crawler = make_crawler(conn, server, feeds=[FEED])
+    run(crawler.run())
+    # 100 MB, more than max_response_bytes: its start is enough to find the icon.
+    assert conn.execute("SELECT data FROM favicons").fetchone()["data"] == PNG
+    assert len(sent) * 100_000 <= SITE_PAGE_BYTES + 100_000
+
+
+def test_icon_link_that_cannot_be_read_does_not_stop_the_others(conn, caplog):
+    server = Server()
+    server.routes[FEED] = rss([], link="https://s.example/")
+    server.routes["https://s.example/"] = (
+        b'<link rel="icon" href="http://[::1/i.png"><link rel="icon" href="/i.png">'
+    )
+    server.routes["https://s.example/i.png"] = PNG
+    crawler = make_crawler(conn, server, feeds=[FEED])
+    run(crawler.run())
+    assert conn.execute("SELECT data FROM favicons").fetchone()["data"] == PNG
+    assert "unexpected error" not in caplog.text
+
+
+def test_site_page_and_opml_are_parsed_off_the_event_loop(conn, monkeypatch):
+    server = Server()
+    server.routes[OPML_URL] = opml(f'<outline text="X" xmlUrl="{FEED}"/>')
+    server.routes[FEED] = rss([], link="https://s.example/")
+    server.routes["https://s.example/"] = b'<link rel="icon" href="/i.png">'
+    server.routes["https://s.example/i.png"] = PNG
+    threads = {}
+
+    def spy(name, function):
+        def wrapper(*args):
+            threads[name] = threading.current_thread()
+            return function(*args)
+
+        return wrapper
+
+    monkeypatch.setattr(ayame.crawler, "parse_opml", spy("opml", parse_opml))
+    monkeypatch.setattr(ayame.favicon, "find_icon_links", spy("page", find_icon_links))
+    crawler = make_crawler(conn, server, dynamic_opml=[{"url": OPML_URL}])
+    run(crawler.run())
+    assert conn.execute("SELECT COUNT(*) FROM favicons").fetchone()[0] == 1
+    assert threads.keys() == {"opml", "page"}
+    assert threading.main_thread() not in threads.values()
+
+
 def test_favicon_failure_waits_retry_days(conn):
     server = Server()
     server.routes[FEED] = rss([], link="https://s.example/")
@@ -1398,6 +1481,24 @@ def test_rule_scope_without_feed_is_warned_once(conn, caplog):
 
 def crawl_finished(conn):
     return get_meta(conn, "last_refreshed_on_time") is not None
+
+
+def test_deeply_nested_dynamic_opml_is_unreadable(conn, caplog):
+    server = Server()
+    depth = 2000  # used to end in a RecursionError, logged with its traceback
+    server.routes[OPML_URL] = opml(
+        '<outline text="d">' * depth
+        + f'<outline text="X" xmlUrl="{FEED}"/>'
+        + "</outline>" * depth
+    )
+    crawler = make_crawler(
+        conn, server, dynamic_opml=[{"url": OPML_URL}], favicon={"enabled": False}
+    )
+    assert run(crawler.run())
+    assert "dynamic OPML unreadable" in caplog.text
+    assert "unexpected error" not in caplog.text
+    assert opml_feeds(conn) == []
+    assert crawl_finished(conn)
 
 
 def test_bad_url_in_dynamic_opml_is_skipped(conn):

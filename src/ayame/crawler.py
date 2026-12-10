@@ -133,7 +133,8 @@ class Crawler:
             if result.not_modified:
                 log.debug("dynamic OPML not modified", extra=fields(opml=opml.url))
                 return
-            feeds = parse_opml(result.content)
+            # In a thread, as feeds are parsed: an OPML may be as large as a feed.
+            feeds = await asyncio.to_thread(parse_opml, result.content)
         except (FetchError, OpmlError) as e:
             log.warning(
                 "dynamic OPML unreadable, nothing changed",
@@ -372,41 +373,41 @@ class Crawler:
         await asyncio.gather(*(self._refresh_favicon(feed) for feed in feeds))
 
     async def _refresh_favicon(self, feed: sqlite3.Row) -> None:
+        """Never raises: one feed must not stop the others, nor the crawl."""
         try:
-            await self._store_favicon(feed)
-        except Exception:  # one feed must not stop the others, nor the crawl
-            log.exception("favicon not stored", extra=fields(url=feed["url"]))
-
-    async def _store_favicon(self, feed: sqlite3.Row) -> None:
-        try:
-            site_url = feed["site_url"]
-            if not site_url or not is_http_url(site_url):
-                parts = urlsplit(feed["url"])
-                site_url = f"{parts.scheme}://{parts.netloc}/"
-            icon = await fetch_favicon(
-                self.fetcher, site_url, self.config.favicon.max_bytes
-            )
+            icon = await self._find_favicon(feed)
         except Exception:
             log.exception("unexpected error in favicon", extra=fields(url=feed["url"]))
             icon = None
+        try:
+            # Without an icon too: the feed is then left alone for retry_days.
+            self._store_favicon(feed["id"], icon)
+        except Exception:
+            log.exception("favicon not stored", extra=fields(url=feed["url"]))
+
+    async def _find_favicon(self, feed: sqlite3.Row) -> tuple[str, bytes] | None:
+        site_url = feed["site_url"]
+        if not site_url or not is_http_url(site_url):
+            parts = urlsplit(feed["url"])
+            site_url = f"{parts.scheme}://{parts.netloc}/"
+        return await fetch_favicon(
+            self.fetcher, site_url, self.config.favicon.max_bytes
+        )
+
+    def _store_favicon(self, feed_id: int, icon: tuple[str, bytes] | None) -> None:
         now = self.now()
         with transaction(self.conn) as conn:
-            if (
-                conn.execute(
-                    "SELECT 1 FROM feeds WHERE id = ?", (feed["id"],)
-                ).fetchone()
-                is None
-            ):
+            feed = conn.execute("SELECT 1 FROM feeds WHERE id = ?", (feed_id,))
+            if feed.fetchone() is None:  # removed while we were fetching
                 return
             conn.execute(
-                "UPDATE feeds SET favicon_checked_at = ? WHERE id = ?",
-                (now, feed["id"]),
+                "UPDATE feeds SET favicon_checked_at = ? WHERE id = ?", (now, feed_id)
             )
             if icon is not None:
                 mime, data = icon
                 conn.execute(
                     "INSERT OR REPLACE INTO favicons (feed_id, mime, data, fetched_at) VALUES (?, ?, ?, ?)",
-                    (feed["id"], mime, data, now),
+                    (feed_id, mime, data, now),
                 )
 
 
