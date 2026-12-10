@@ -60,8 +60,17 @@ def parse_feed(
         # to a surrogate (&#xD800;, a UnicodeEncodeError) or to no character at
         # all (&#x110000;).
         raise FeedParseError(f"cannot be parsed: {type(e).__name__}: {e}") from e
-    if d.bozo and not d.entries and not d.feed.get("title"):
-        raise FeedParseError(f"not a feed: {d.get('bozo_exception')}")
+    # Not a feed: nothing could be read from it, and it is broken or feedparser
+    # found neither RSS nor Atom in it (it then names no version). The latter is
+    # an empty body, or well-formed XML of another kind: an XHTML error page, an
+    # OPML, a sitemap. Stored as a feed without entries, these would erase the
+    # title and site URL of the feed.
+    unknown = d.bozo or not d.get("version")
+    if unknown and not d.entries and not d.feed.get("title"):
+        reason = d.get("bozo_exception") or (
+            "neither RSS nor Atom" if data.strip() else "empty response"
+        )
+        raise FeedParseError(f"not a feed: {reason}")
 
     entries = []
     for e in d.entries:

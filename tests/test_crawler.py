@@ -265,6 +265,86 @@ def test_not_a_feed(data):
         parse_feed(data, "https://s.example/feed", True)
 
 
+XHTML = (
+    b'<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml">'
+    b"<head><title>Not Found</title></head><body><p>x</p></body></html>"
+)
+SITEMAP = (
+    b'<?xml version="1.0"?>'
+    b'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+    b"<url><loc>https://s.example/</loc></url></urlset>"
+)
+
+
+@pytest.mark.parametrize(
+    "data, reason",
+    [
+        (b"", "empty response"),
+        (XHTML, "neither RSS nor Atom"),
+        (SITEMAP, "neither RSS nor Atom"),
+        (opml('<outline text="X" xmlUrl="https://x.example/feed"/>'), "neither"),
+    ],
+)
+@pytest.mark.parametrize("content_type", ["application/xml", "text/xml", None])
+def test_nothing_wrong_with_it_but_not_a_feed(data, reason, content_type):
+    # feedparser reports no error for these: an empty body, and well-formed XML
+    # of another kind that is sent as XML.
+    if content_type is None and data:
+        reason = "no Content-type specified"  # which is an error for feedparser
+    with pytest.raises(FeedParseError, match=f"not a feed: {reason}"):
+        parse_feed(data, "https://s.example/feed", True, content_type)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b'<?xml version="1.0"?><rss version="2.0"><channel></channel></rss>',
+        b'<feed xmlns="http://www.w3.org/2005/Atom"></feed>',
+        b'<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"'
+        b' xmlns="http://purl.org/rss/1.0/"><channel></channel></rdf:RDF>',
+    ],
+)
+def test_feed_with_nothing_in_it_is_a_feed(data):
+    feed = parse_feed(data, "https://s.example/feed", True, "application/xml")
+    assert (feed.title, feed.site_url, feed.entries) == (None, None, [])
+
+
+def test_entries_without_a_known_root_are_still_read():
+    data = b"<channel><title>T</title><item><title>a</title></item></channel>"
+    feed = parse_feed(data, "https://s.example/feed", True)
+    assert (feed.title, [e.title for e in feed.entries]) == ("T", ["a"])
+
+
+@pytest.mark.parametrize(
+    "body, content_type",
+    [
+        (b"", None),
+        (b"", "application/rss+xml"),
+        (XHTML, "application/xhtml+xml"),
+        (SITEMAP, "application/xml"),
+    ],
+)
+def test_response_that_is_not_a_feed_does_not_erase_the_feed(conn, body, content_type):
+    # A server in trouble may answer 200 with nothing, or with an error page.
+    server = Server()
+    server.routes[FEED] = rss([{"title": "a", "guid": "1"}], title="Mine")
+    crawler = make_crawler(conn, server, feeds=[FEED], favicon={"enabled": False})
+    run(crawler.run())
+    headers = {"ETag": '"error page"'}
+    if content_type:
+        headers["Content-Type"] = content_type
+    server.routes[FEED] = lambda r: httpx.Response(200, content=body, headers=headers)
+    run(crawler.run())
+    row = conn.execute(
+        "SELECT feed_title, site_url, etag, last_error, consecutive_failures, fetch_seq"
+        " FROM feeds"
+    ).fetchone()
+    assert (row["feed_title"], row["site_url"]) == ("Mine", "https://site.example/")
+    assert row["last_error"].startswith("not a feed")
+    assert (row["etag"], row["consecutive_failures"], row["fetch_seq"]) == (None, 1, 1)
+    assert [r["title"] for r in items(conn)] == ["a"]
+
+
 BAD_REFERENCES = ["&#xD800;", "&#55296;", "&#xD83D;&#xDE00;", "&#x110000;"]
 
 
