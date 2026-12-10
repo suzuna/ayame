@@ -28,7 +28,13 @@ from ayame.fetcher import (
 )
 from ayame.limits import read_limited
 from ayame.opml import parse_opml
-from ayame.parser import FeedParseError, decide_date, is_initially_read, parse_feed
+from ayame.parser import (
+    FeedParseError,
+    decide_date,
+    dedup_key,
+    is_initially_read,
+    parse_feed,
+)
 from ayame.sync import sync_config
 from tests.conftest import Clock, make_config, opml, rss
 
@@ -214,9 +220,76 @@ def test_atom():
     assert first.html == '<p>Hello <a href="https://s.example/x">x</a></p>'
     # The date it was published, not the one it was last updated.
     assert first.published == utc(2026, 12, 1)
-    assert (second.author, second.html) == ("", "Only a summary")
+    # It has no link, and its id is not a URL that opens.
+    assert (second.url, second.author, second.html) == ("", "", "Only a summary")
     assert second.published == utc(2026, 12, 3, 3)
     assert first.dedup_key != second.dedup_key
+
+
+def atom(entry: str) -> bytes:
+    return (
+        '<feed xmlns="http://www.w3.org/2005/Atom"><title>T</title>'
+        f"<entry><title>a</title>{entry}</entry></feed>"
+    ).encode()
+
+
+def rss_item(item: str) -> bytes:
+    return (
+        '<rss version="2.0"><channel><title>T</title>'
+        f"<item><title>a</title>{item}</item></channel></rss>"
+    ).encode()
+
+
+URN = "<id>urn:uuid:2</id>"
+
+
+@pytest.mark.parametrize(
+    "data, url",
+    [
+        # feedparser gives an entry without a link its id as link.
+        (atom(URN), ""),
+        (atom("<id>tag:s.example,2026:2</id>"), ""),
+        (atom(URN + '<link rel="self" href="https://s.example/e.xml"/>'), ""),
+        (rss_item("<guid>urn:uuid:2</guid>"), ""),
+        # An id that is a URL may well be the address of the entry.
+        (atom("<id>https://s.example/posts/2</id>"), "https://s.example/posts/2"),
+        (rss_item("<guid>https://s.example/p</guid>"), "https://s.example/p"),
+        # A link of its own is kept, wherever it stands and whatever it is.
+        (atom(URN + '<link href="https://s.example/p"/>'), "https://s.example/p"),
+        (atom('<link href="https://s.example/p"/>' + URN), "https://s.example/p"),
+        (atom(URN + '<link href="/p"/>'), "https://s.example/p"),
+        (
+            rss_item("<guid>urn:uuid:2</guid><link>magnet:?xt=urn:btih:abc</link>"),
+            "magnet:?xt=urn:btih:abc",
+        ),
+        (atom(""), ""),
+        (rss_item('<guid isPermaLink="false">12345</guid>'), ""),
+    ],
+)
+def test_id_that_does_not_open_is_not_given_as_the_url(data, url):
+    [entry] = parse_feed(data, "https://s.example/feed", True).entries
+    assert entry.url == url
+
+
+def test_dedup_key_does_not_depend_on_the_url_taken_from_the_id():
+    # Or every such item would be stored again as a new one.
+    keys = {
+        parse_feed(data, "https://s.example/feed", True).entries[0].dedup_key
+        for data in (atom(URN), atom(URN + '<link href="https://s.example/p"/>'))
+    }
+    assert keys == {dedup_key("urn:uuid:2", "", "a", "")}
+
+
+def test_url_taken_from_the_id_is_removed_from_a_stored_item(conn):
+    server = Server()
+    server.routes[FEED] = atom(URN)
+    crawler = make_crawler(conn, server, feeds=[FEED], favicon={"enabled": False})
+    run(crawler.run())
+    # As a version that kept the id as URL stored it.
+    conn.execute("UPDATE items SET url = 'urn:uuid:2', is_read = 1")
+    run(crawler.run())
+    [item] = items(conn)
+    assert (item["url"], item["is_read"]) == ("", 1)
 
 
 # feedparser warns that it will stop reading `updated` as `published`. parse_feed

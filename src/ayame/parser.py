@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 import feedparser
 
+from ayame.urlkey import is_http_url
+
 
 class FeedParseError(Exception):
     pass
@@ -80,6 +82,11 @@ def parse_feed(
             (content[0].get("value") if content else None) or e.get("summary", "") or ""
         )
         link = e.get("link", "") or ""
+        # An entry without a link gets its id as one from feedparser. An Atom id
+        # is often not a URL that opens (urn:uuid:..., tag:...): clients would
+        # offer it as the address of the article.
+        if link == e.get("id") and not is_http_url(link):
+            link = ""
         parsed_time = e.get("published_parsed") or e.get("updated_parsed")
         entries.append(
             ParsedEntry(
