@@ -3,12 +3,17 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from starlette.testclient import TestClient
 
+import ayame.app
 import ayame.scheduler
+from ayame.app import create_app
 from ayame.scheduler import next_run, run_scheduler
+from tests.conftest import AUTH, make_config
 
 
-def test_early_wakeup_does_not_fire_twice(monkeypatch):
+def fast_clock(monkeypatch):
+    """A clock that asyncio.sleep moves forward at once. Returns it and the real sleep."""
     utc = ZoneInfo("UTC")
     clock = {"now": datetime(2026, 12, 9, 10, 0, 30, tzinfo=utc)}
 
@@ -26,6 +31,11 @@ def test_early_wakeup_does_not_fire_twice(monkeypatch):
 
     monkeypatch.setattr(ayame.scheduler, "datetime", FakeDatetime)
     monkeypatch.setattr(ayame.scheduler.asyncio, "sleep", early_sleep)
+    return clock, real_sleep
+
+
+def test_early_wakeup_does_not_fire_twice(monkeypatch):
+    clock, real_sleep = fast_clock(monkeypatch)
     fired: list[datetime] = []
 
     async def job():
@@ -84,3 +94,60 @@ def test_run_at_start(monkeypatch, run_at_start, expected):
 
     asyncio.run(main())
     assert len(calls) == expected
+
+
+def test_failing_job_does_not_stop_later_ticks(monkeypatch, caplog):
+    clock, real_sleep = fast_clock(monkeypatch)
+    fired: list[datetime] = []
+
+    async def job():
+        fired.append(clock["now"])
+        raise RuntimeError("boom")
+
+    async def main():
+        task = asyncio.create_task(run_scheduler("* * * * *", "UTC", job))
+        while len(fired) < 3:
+            await real_sleep(0)
+        task.cancel()
+
+    asyncio.run(main())
+    assert len({t.replace(second=0, microsecond=0) for t in fired}) == 3
+    assert caplog.text.count("crawl failed") >= 2
+
+
+def test_scheduler_ends_with_the_error_when_there_is_no_next_run():
+    # The config refuses such a schedule. If the scheduler still stops, it is with
+    # an exception, which the app reports (see below).
+    async def job():
+        pass
+
+    with pytest.raises(ValueError):
+        asyncio.run(run_scheduler("0 0 30 2 *", "UTC", job))
+
+
+def test_app_reports_a_scheduler_that_stopped(tmp_path, monkeypatch, caplog):
+    async def broken(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(ayame.app, "run_scheduler", broken)
+    failures: list[int] = []
+    config = make_config(database={"path": str(tmp_path / "ayame.db")})
+    app = create_app(config, AUTH, on_scheduler_failure=lambda: failures.append(1))
+    # Leaving the block shuts the app down: that must work after the failure too.
+    with TestClient(app) as client:
+        assert client.post("/fever/?api").json()["auth"] == 0
+    assert failures == [1]
+    assert "scheduler stopped" in caplog.text
+    assert "RuntimeError: boom" in caplog.text
+
+
+def test_app_does_not_report_a_scheduler_cancelled_at_shutdown(tmp_path, caplog):
+    failures: list[int] = []
+    config = make_config(
+        database={"path": str(tmp_path / "ayame.db")}, crawl={"on_startup": False}
+    )
+    app = create_app(config, AUTH, on_scheduler_failure=lambda: failures.append(1))
+    with TestClient(app) as client:
+        client.post("/fever/?api")
+    assert failures == []
+    assert "scheduler stopped" not in caplog.text

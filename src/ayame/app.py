@@ -3,7 +3,7 @@
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
 from starlette.applications import Starlette
 from starlette.routing import Route
@@ -21,13 +21,28 @@ log = logging.getLogger(__name__)
 
 
 def create_app(
-    config: Config, auth: AuthConfig, start_scheduler: bool = True
+    config: Config,
+    auth: AuthConfig,
+    start_scheduler: bool = True,
+    on_scheduler_failure: Callable[[], None] | None = None,
 ) -> Starlette:
+    """on_scheduler_failure is called if the scheduler stops on its own: the API
+    would go on answering while nothing is crawled any more, so the caller
+    should shut the process down."""
     conn = connect(config.database.path, config.database.busy_timeout_ms)
     sync_config(conn, config)
     # Rules may have changed since the last run.
     recompute_hidden(conn, RuleSet(config.rules))
     fever = FeverApi(conn, config, auth)
+
+    def scheduler_done(task: asyncio.Task) -> None:
+        # The scheduler runs until it is cancelled at shutdown. Nobody awaits it
+        # before that, so without this its exception would stay unseen.
+        if task.cancelled():
+            return
+        log.critical("scheduler stopped", exc_info=task.exception())
+        if on_scheduler_failure is not None:
+            on_scheduler_failure()
 
     @contextlib.asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
@@ -44,12 +59,14 @@ def create_app(
                     run_at_start=config.crawl.on_startup,
                 )
             )
+            scheduler.add_done_callback(scheduler_done)
         try:
             yield
         finally:
             if scheduler is not None:
                 scheduler.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
+                # Its own failure, if any, was logged when it stopped.
+                with contextlib.suppress(asyncio.CancelledError, Exception):
                     await scheduler
             await fetcher.aclose()
             conn.close()

@@ -16,6 +16,7 @@ def feeds_path(config_path: str) -> Path:
 
 def cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
+    from uvicorn.config import STARTUP_FAILURE
 
     from ayame.app import create_app
     from ayame.config import load_auth, load_config
@@ -24,19 +25,38 @@ def cmd_serve(args: argparse.Namespace) -> int:
     config = load_config(args.config, feeds_path(args.config))
     auth = load_auth(os.environ)
     setup_logging(config.log.level)
-    app = create_app(config, auth)
-    uvicorn.run(
-        app,
-        host=config.server.host,
-        port=config.server.port,
-        # X-Forwarded-For is used for the client address in "fever auth failed",
-        # but only when the request comes from one of these proxies.
-        proxy_headers=bool(config.server.trusted_proxies()),
-        forwarded_allow_ips=config.server.trusted_proxies(),
-        log_config=None,
-        access_log=False,
+    scheduler_failed = False
+
+    def stop() -> None:
+        # Not a signal: uvicorn raises a signal it caught again after shutting
+        # down, and the process would end with that instead of exit code 1.
+        nonlocal scheduler_failed
+        scheduler_failed = True
+        server.should_exit = True
+
+    app = create_app(config, auth, on_scheduler_failure=stop)
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            host=config.server.host,
+            port=config.server.port,
+            # X-Forwarded-For is used for the client address in "fever auth failed",
+            # but only when the request comes from one of these proxies.
+            proxy_headers=bool(config.server.trusted_proxies()),
+            forwarded_allow_ips=config.server.trusted_proxies(),
+            log_config=None,
+            access_log=False,
+        )
     )
-    return 0
+    # The rest is what uvicorn.run() does, which gives no access to its server.
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    if scheduler_failed:
+        # Without a scheduler nothing is crawled: fail, so the container restarts.
+        return 1
+    return 0 if server.started else STARTUP_FAILURE
 
 
 def cmd_import_opml(args: argparse.Namespace) -> int:
