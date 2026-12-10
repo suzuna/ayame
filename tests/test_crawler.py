@@ -11,7 +11,7 @@ import pytest
 
 import ayame.crawler
 import ayame.fetcher
-from ayame.crawler import Crawler
+from ayame.crawler import PARSE_CONCURRENCY, Crawler
 from ayame.db import get_meta
 from ayame.fetcher import (
     INFLATE_STEP,
@@ -1571,6 +1571,101 @@ def test_feed_is_parsed_off_the_event_loop(conn, monkeypatch):
     run(crawler.run())
     assert len(items(conn)) == 1
     assert threads and threads[0] is not threading.main_thread()
+
+
+def test_fetched_feeds_do_not_pile_up_while_they_wait_for_a_parser(conn, monkeypatch):
+    server = Server()
+    urls = [f"https://h{n}.example/feed" for n in range(10)]
+    for url in urls:
+        server.routes[url] = rss([{"title": "a", "guid": "1"}])
+    go_on = threading.Event()
+    lock = threading.Lock()
+    parsing = {"now": 0, "most": 0}
+
+    def slow_parse(*args):
+        with lock:
+            parsing["now"] += 1
+            parsing["most"] = max(parsing["most"], parsing["now"])
+        go_on.wait(10)
+        with lock:
+            parsing["now"] -= 1
+        return parse_feed(*args)
+
+    monkeypatch.setattr(ayame.crawler, "parse_feed", slow_parse)
+    crawler = make_crawler(
+        conn, server, feeds=urls, crawl={"concurrency": 3}, favicon={"enabled": False}
+    )
+
+    async def crawl():
+        task = asyncio.create_task(crawler.run())
+        while parsing["now"] < PARSE_CONCURRENCY:
+            await asyncio.sleep(0.001)
+        for _ in range(20):  # time to fetch more, if anything allowed it
+            await asyncio.sleep(0.001)
+        fetched = len(server.requests)
+        go_on.set()
+        assert await task
+        return fetched
+
+    # A response keeps its connection slot until it is parsed: with every slot
+    # taken, nothing more is fetched.
+    assert run(crawl()) == 3
+    assert parsing["most"] == PARSE_CONCURRENCY
+    assert len(items(conn)) == 10
+
+
+def test_feed_that_cannot_be_parsed_gives_its_slot_back(conn):
+    server = Server()
+    other = "https://t.example/feed"
+    server.routes[FEED] = b"this is not a feed"
+    server.routes[other] = rss([{"title": "b", "guid": "1"}])
+    crawler = make_crawler(
+        conn,
+        server,
+        feeds=[FEED, other],
+        crawl={"concurrency": 1},
+        favicon={"enabled": False},
+    )
+
+    async def crawl_twice():  # the second crawl needs the slot again
+        for _ in range(2):
+            assert await asyncio.wait_for(crawler.run(), 10)
+
+    run(crawl_twice())
+    errors = dict(conn.execute("SELECT url, last_error FROM feeds"))
+    assert errors[FEED].startswith("not a feed") and errors[other] is None
+    assert len(items(conn)) == 1
+
+
+def test_slot_is_not_held_while_waiting_to_retry(conn):
+    server = Server()
+    other = "https://t.example/feed"
+    statuses = iter([503, 200])
+    server.routes[FEED] = lambda r: httpx.Response(next(statuses), content=b"a")
+    server.routes[other] = b"b"
+    during_wait = []
+
+    async def sleep(seconds):
+        # With the only slot still taken, this would never return.
+        result = await asyncio.wait_for(fetcher.fetch(other), 10)
+        during_wait.append(result.content)
+
+    fetcher = Fetcher(
+        make_config(crawl={"concurrency": 1}).crawl,
+        transport=httpx.MockTransport(server),
+        sleep=sleep,
+        resolve=server.resolve,
+    )
+
+    async def fetch():
+        async with fetcher.fetching(FEED) as result:
+            # Here the slot is held: that is what fetching() is for.
+            assert fetcher._global.locked()
+            return result.content
+
+    assert run(fetch()) == b"a"
+    assert during_wait == [b"b"]
+    assert not fetcher._global.locked()
 
 
 def test_unchanged_items_are_not_rewritten(conn):

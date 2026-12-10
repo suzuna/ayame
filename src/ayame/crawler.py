@@ -29,6 +29,10 @@ log = logging.getLogger(__name__)
 
 LAST_REFRESHED_KEY = "last_refreshed_on_time"
 
+# Feeds parsed at a time. feedparser needs several times the size of a feed, and
+# it is pure Python: under the GIL, more threads would only use more memory.
+PARSE_CONCURRENCY = 2
+
 FETCHED = "fetched"
 NOT_MODIFIED = "not_modified"
 FAILED = "failed"
@@ -54,6 +58,7 @@ class Crawler:
         self.clock = clock
         self.rules = RuleSet(config.rules)
         self._lock = asyncio.Lock()
+        self._parsing = asyncio.Semaphore(PARSE_CONCURRENCY)
         self._scopes_checked = False
 
     def now(self) -> int:
@@ -182,20 +187,25 @@ class Crawler:
         """Also returns the fetch result, if the fetch succeeded, for the debug log."""
         result = None
         try:
-            result = await self.fetcher.fetch(
+            # The connection slot is kept until the feed is parsed. Fetching is
+            # faster than parsing: otherwise fetched feeds would pile up in
+            # memory, each up to max_response_bytes, while they wait for a parser.
+            async with self.fetcher.fetching(
                 feed["url"], feed["etag"], feed["last_modified"]
-            )
-            if result.not_modified:
-                self._record_not_modified(feed["id"])
-                return FeedResult(NOT_MODIFIED), result
-            # Parsing is CPU-bound: in a thread, it does not hold up the Fever API.
-            parsed = await asyncio.to_thread(
-                parse_feed,
-                result.content,
-                result.url,
-                self.config.items.sanitize,
-                result.content_type,
-            )
+            ) as result:
+                if result.not_modified:
+                    self._record_not_modified(feed["id"])
+                    return FeedResult(NOT_MODIFIED), result
+                async with self._parsing:
+                    # Parsing is CPU-bound: in a thread, it does not hold up the
+                    # Fever API.
+                    parsed = await asyncio.to_thread(
+                        parse_feed,
+                        result.content,
+                        result.url,
+                        self.config.items.sanitize,
+                        result.content_type,
+                    )
             added = self.store(feed["id"], parsed, result.etag, result.last_modified)
             return FeedResult(FETCHED, added), result
         except (FetchError, FeedParseError) as e:

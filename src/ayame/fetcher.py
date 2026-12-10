@@ -165,6 +165,26 @@ class Fetcher:
     ) -> FetchResult:
         """A response larger than max_bytes (crawl.max_response_bytes if None) is
         an error, or with truncate is cut there: its first max_bytes are returned."""
+        async with self.fetching(
+            url, etag, last_modified, max_bytes, truncate
+        ) as result:
+            return result
+
+    @contextlib.asynccontextmanager
+    async def fetching(
+        self,
+        url: str,
+        etag: str | None = None,
+        last_modified: str | None = None,
+        max_bytes: int | None = None,
+        truncate: bool = False,
+    ) -> AsyncIterator[FetchResult]:
+        """fetch(), but the connection slot is kept until the block ends.
+
+        For a caller that works on the content and then drops it: no more than
+        `concurrency` responses are in memory at a time, however slow that work
+        is. The slot is not held while waiting to retry.
+        """
         # Checked here too: the database may hold validators stored before they
         # were checked. Not sent, they are replaced by those of the next response.
         etag, last_modified = (
@@ -186,44 +206,50 @@ class Fetcher:
         attempt = 0
         while True:
             retry_after: float | None = None
-            try:
-                # Host first, so tasks queued for a busy host do not hold global slots.
-                async with self._hosts[host], self._global:
+            # Host first, so tasks queued for a busy host do not hold global slots.
+            async with self._hosts[host], self._global:
+                try:
                     # timeout_seconds limits each read, not the whole response:
                     # a server that sends a byte now and then would never be cut off.
                     async with asyncio.timeout(total):
                         response = await self._get(url, headers, limit, truncate)
-            except TimeoutError as e:
-                # Not retried: such a server would hold a connection for
-                # max_retries + 1 times as long.
-                raise FetchError(f"no complete response in {total:g} seconds") from e
-            except (httpx.TransportError, socket.gaierror) as e:
-                reason = f"{type(e).__name__}: {e}"
-            except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as e:
-                # UnicodeError: a header that cannot be sent as ASCII.
-                raise FetchError(f"{type(e).__name__}: {e}") from e
-            else:
-                status = response.status
-                if status == 304:
-                    return FetchResult(
-                        True, b"", response.url, None, etag, last_modified
-                    )
-                if 200 <= status < 300:
-                    return FetchResult(
-                        False,
-                        response.content,
-                        response.url,
-                        response.headers.get("content-type"),
-                        sendable_validator(response.headers.get("etag")),
-                        sendable_validator(response.headers.get("last-modified")),
-                    )
-                reason = f"HTTP {status}"
-                if status == 429:
-                    retry_after = parse_retry_after(
-                        response.headers.get("retry-after"), time.time()
-                    )
-                elif status < 500:
-                    raise FetchError(reason)
+                except TimeoutError as e:
+                    # Not retried: such a server would hold a connection for
+                    # max_retries + 1 times as long.
+                    raise FetchError(
+                        f"no complete response in {total:g} seconds"
+                    ) from e
+                except (httpx.TransportError, socket.gaierror) as e:
+                    reason = f"{type(e).__name__}: {e}"
+                except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as e:
+                    # UnicodeError: a header that cannot be sent as ASCII.
+                    raise FetchError(f"{type(e).__name__}: {e}") from e
+                else:
+                    # The caller's block runs at these yields, in the slots. Here
+                    # in the else clause, its exceptions are not taken for ours.
+                    status = response.status
+                    if status == 304:
+                        yield FetchResult(
+                            True, b"", response.url, None, etag, last_modified
+                        )
+                        return
+                    if 200 <= status < 300:
+                        yield FetchResult(
+                            False,
+                            response.content,
+                            response.url,
+                            response.headers.get("content-type"),
+                            sendable_validator(response.headers.get("etag")),
+                            sendable_validator(response.headers.get("last-modified")),
+                        )
+                        return
+                    reason = f"HTTP {status}"
+                    if status == 429:
+                        retry_after = parse_retry_after(
+                            response.headers.get("retry-after"), time.time()
+                        )
+                    elif status < 500:
+                        raise FetchError(reason)
 
             if attempt >= self.config.max_retries:
                 raise FetchError(f"{reason} (gave up after {attempt} retries)")
