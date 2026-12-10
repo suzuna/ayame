@@ -250,3 +250,12 @@ def test_body_that_is_a_file_path_is_not_opened(tmp_path):
     path.write_bytes(rss([{"title": "secret", "guid": "1"}]))
     with pytest.raises(FeedParseError, match="not a feed"):
         parse_feed(str(path).encode(), "https://s.example/feed", True)
+
+
+def test_date_that_cannot_be_a_timestamp_is_no_date():
+    # In UTC, this is in year 10000.
+    late = "<id>urn:uuid:1</id><updated>9999-12-31T23:59:59-12:00</updated>"
+    data = atom(late + "</entry><entry><id>urn:uuid:2</id><title>b</title>")
+    first, second = parse_feed(data, "https://s.example/feed", True).entries
+    assert first.published is None
+    assert second.title == "b"

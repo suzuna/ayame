@@ -3,6 +3,7 @@
 import calendar
 import hashlib
 import io
+import time
 from dataclasses import dataclass
 
 import feedparser
@@ -41,6 +42,17 @@ def dedup_key(guid: str | None, link: str | None, title: str, html: str) -> str:
     if link:
         return _hash("link:" + link)
     return _hash("hash:" + title + "\0" + html)
+
+
+def _timestamp(parsed_time: time.struct_time | None) -> int | None:
+    if not parsed_time:
+        return None
+    try:
+        return calendar.timegm(parsed_time)
+    except ValueError, OverflowError:
+        # A date feedparser could read but that is no timestamp: the last day of
+        # year 9999 west of UTC is in year 10000. As an entry without a date.
+        return None
 
 
 def parse_feed(
@@ -98,7 +110,7 @@ def parse_feed(
                 author=e.get("author", "") or "",
                 html=html,
                 url=link,
-                published=calendar.timegm(parsed_time) if parsed_time else None,
+                published=_timestamp(parsed_time),
             )
         )
     return ParsedFeed(
