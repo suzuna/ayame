@@ -163,6 +163,41 @@ def test_float_accepts_int():
     assert make_config(crawl={"timeout_seconds": 10}).crawl.timeout_seconds == 10.0
 
 
+@pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])
+@pytest.mark.parametrize(
+    "section, key",
+    [
+        ("crawl", "timeout_seconds"),
+        ("favicon", "retry_days"),
+        ("fever", "unread_recently_read_minutes"),
+    ],
+)
+def test_number_must_be_finite(section, key, value):
+    # inf and nan are neither <= 0 nor < 0, and int() of them raises.
+    with pytest.raises(ConfigError, match=f"{section}.{key} must be a finite number"):
+        make_config(**{section: {key: value}})
+
+
+@pytest.mark.parametrize("value", [".inf", "-.inf", ".nan"])
+def test_inf_and_nan_in_yaml_are_refused(tmp_path, value):
+    files = write_files(tmp_path, f"favicon:\n  retry_days: {value}\n", "")
+    with pytest.raises(ConfigError, match="favicon.retry_days must be a finite number"):
+        load_config(*files)
+
+
+def test_only_initial_unread_days_may_be_null():
+    with pytest.raises(ConfigError, match="retention.days must not be null"):
+        make_config(retention={"days": None})
+
+
+def test_schedule_that_never_runs_is_refused():
+    # February 30: croniter.is_valid() accepts it, but there is no next run.
+    with pytest.raises(ConfigError, match="crawl.schedule never runs"):
+        make_config(crawl={"schedule": "0 0 30 2 *"})
+    # February 29 comes, if rarely.
+    assert make_config(crawl={"schedule": "0 0 29 2 *"}).crawl.schedule
+
+
 def test_dynamic_opml_exclude():
     config = make_config(
         dynamic_opml=[

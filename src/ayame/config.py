@@ -2,16 +2,18 @@
 
 import hashlib
 import ipaddress
+import math
 import zoneinfo
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import yaml
 from croniter import croniter
 
 from ayame import PROJECT_URL, __version__
+from ayame.scheduler import next_run
 from ayame.urlkey import is_http_url, url_key
 
 EMAIL_ENV = "AYAME_EMAIL"
@@ -412,14 +414,15 @@ def _section[T](cls: type[T], raw: Any, name: str) -> T:
     _reject_unknown(raw, set(fields), name)
     values = {}
     for key, value in raw.items():
-        default = fields[key].default
-        values[key] = _coerce(value, default, f"{name}.{key}")
+        # A setting may be null only if its type says so (int | None).
+        nullable = type(None) in get_args(fields[key].type)
+        values[key] = _coerce(value, fields[key].default, f"{name}.{key}", nullable)
     return cls(**values)
 
 
-def _coerce(value: Any, default: Any, where: str) -> Any:
+def _coerce(value: Any, default: Any, where: str, nullable: bool = False) -> Any:
     if value is None:
-        if where == "items.initial_unread_days":
+        if nullable:
             return None
         raise ConfigError(f"{where} must not be null")
     if isinstance(default, bool):
@@ -432,6 +435,10 @@ def _coerce(value: Any, default: Any, where: str) -> Any:
         raise ConfigError(f"{where} must be an integer")
     if isinstance(default, float):
         if isinstance(value, (int, float)) and not isinstance(value, bool):
+            # YAML reads .inf and .nan as floats. They pass any comparison with
+            # 0, and int() of them raises long after startup.
+            if not math.isfinite(value):
+                raise ConfigError(f"{where} must be a finite number")
             return float(value)
         raise ConfigError(f"{where} must be a number")
     if isinstance(default, str):
@@ -443,14 +450,19 @@ def _coerce(value: Any, default: Any, where: str) -> Any:
 
 def _validate(config: Config) -> None:
     c = config.crawl
+    try:
+        zoneinfo.ZoneInfo(c.timezone)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError) as e:
+        raise ConfigError(f"crawl.timezone is unknown: {c.timezone!r}") from e
     if not croniter.is_valid(c.schedule):
         raise ConfigError(
             f"crawl.schedule is not a valid cron expression: {c.schedule!r}"
         )
     try:
-        zoneinfo.ZoneInfo(c.timezone)
-    except (zoneinfo.ZoneInfoNotFoundError, ValueError) as e:
-        raise ConfigError(f"crawl.timezone is unknown: {c.timezone!r}") from e
+        # A valid expression may still name a date that never comes (February 30).
+        next_run(c.schedule, c.timezone)
+    except ValueError as e:
+        raise ConfigError(f"crawl.schedule never runs: {c.schedule!r} ({e})") from e
     positives = {
         "crawl.concurrency": c.concurrency,
         "crawl.per_host_concurrency": c.per_host_concurrency,
