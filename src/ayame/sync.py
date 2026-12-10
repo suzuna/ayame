@@ -76,19 +76,9 @@ def sync_config(conn: sqlite3.Connection, config: Config) -> None:
         # (apply_opml then leaves the excluded feeds out of what it fetched).
         for opml in config.dynamic_opml:
             excluded = opml.excluded_keys()
-            if not excluded:
-                continue
-            rows = conn.execute(
-                "SELECT s.feed_id, f.url_key FROM feed_sources s "
-                "JOIN feeds f ON f.id = s.feed_id WHERE s.source = ?",
-                (opml_source(opml.url),),
-            ).fetchall()
-            for row in rows:
-                if row["url_key"] in excluded:
-                    conn.execute(
-                        "DELETE FROM feed_sources WHERE feed_id = ? AND source = ?",
-                        (row["feed_id"], opml_source(opml.url)),
-                    )
+            if excluded:
+                source = opml_source(opml.url)
+                _drop_from_source(conn, source, _source_feeds(conn, source), excluded)
         conn.execute(
             "UPDATE feeds SET config_title = ? WHERE is_virtual = 1",
             (config.archive.feed_title,),
@@ -146,6 +136,29 @@ def _rekey(conn: sqlite3.Connection) -> None:
             conn.execute("UPDATE feeds SET url_key = ? WHERE id = ?", (key, row["id"]))
 
 
+def _source_feeds(conn: sqlite3.Connection, source: str) -> dict[str, int]:
+    """The feeds that `source` lists now: url_key -> feed id."""
+    return {
+        row["url_key"]: row["feed_id"]
+        for row in conn.execute(
+            "SELECT s.feed_id, f.url_key FROM feed_sources s JOIN feeds f ON f.id = s.feed_id WHERE s.source = ?",
+            (source,),
+        )
+    }
+
+
+def _drop_from_source(
+    conn: sqlite3.Connection, source: str, feeds: dict[str, int], keys: Iterable[str]
+) -> None:
+    """Take the feeds with these keys out of `source`. _cleanup then deletes
+    those that no source lists any more."""
+    for key in feeds.keys() & set(keys):
+        conn.execute(
+            "DELETE FROM feed_sources WHERE feed_id = ? AND source = ?",
+            (feeds[key], source),
+        )
+
+
 def _replace_source(
     conn: sqlite3.Connection, source: str, priority: int, feeds: Iterable[SourceFeed]
 ) -> None:
@@ -153,18 +166,8 @@ def _replace_source(
     for feed in feeds:
         wanted.setdefault(url_key(feed.url), feed)
 
-    current = {
-        row["url_key"]: row["feed_id"]
-        for row in conn.execute(
-            "SELECT s.feed_id, f.url_key FROM feed_sources s JOIN feeds f ON f.id = s.feed_id WHERE s.source = ?",
-            (source,),
-        )
-    }
-    for key in current.keys() - wanted.keys():
-        conn.execute(
-            "DELETE FROM feed_sources WHERE feed_id = ? AND source = ?",
-            (current[key], source),
-        )
+    current = _source_feeds(conn, source)
+    _drop_from_source(conn, source, current, current.keys() - wanted.keys())
 
     for key, feed in wanted.items():
         row = conn.execute("SELECT id FROM feeds WHERE url_key = ?", (key,)).fetchone()
