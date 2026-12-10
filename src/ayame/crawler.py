@@ -232,6 +232,16 @@ class Crawler:
                         self.config.items.sanitize,
                         result.content_type,
                     )
+            if parsed.entries_not_read or parsed.entries_cut:
+                # At every crawl, for as long as the feed is like this.
+                log.warning(
+                    "feed is over the limits: not all of it is stored",
+                    extra=fields(
+                        url=feed["url"],
+                        entries_not_read=parsed.entries_not_read,
+                        entries_cut=parsed.entries_cut,
+                    ),
+                )
             added = self.store(feed["id"], parsed, result.etag, result.last_modified)
             return FeedResult(FETCHED, added), result
         except (FetchError, FeedParseError, TooSlow) as e:

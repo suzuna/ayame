@@ -267,6 +267,7 @@ def test_only_the_first_entries_of_a_feed_are_read(monkeypatch):
     data = rss([{"title": str(n), "guid": str(n)} for n in range(10)])
     feed = parse_feed(data, "https://s.example/feed", True)
     assert [e.title for e in feed.entries] == ["0", "1", "2"]
+    assert (feed.entries_not_read, feed.entries_cut) == (7, 0)
 
 
 @pytest.mark.parametrize(
@@ -284,6 +285,8 @@ def test_long_html_is_cut(monkeypatch, body, html):
     monkeypatch.setattr(ayame.parser, "MAX_HTML_CHARS", 9)
     # No guid and no link: the key is made from the title and the HTML.
     data = rss([{"title": "a", "body": body}])
-    (entry,) = parse_feed(data, "https://s.example/feed", False).entries
+    feed = parse_feed(data, "https://s.example/feed", False)
+    (entry,) = feed.entries
     assert entry.html == html
+    assert (feed.entries_not_read, feed.entries_cut) == (0, int(html != body))
     assert entry.dedup_key == dedup_key(None, "", "a", body)

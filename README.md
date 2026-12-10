@@ -166,6 +166,8 @@ docker compose exec ayame ayame export-opml > subscriptions.opml
 
 Logs are written to stdout as JSON, one object per line. Each crawl logs `crawl started` and `crawl finished`, the latter with counts of fetched, not modified and failed feeds, new items and deleted items.
 
+Only the first 1000 entries of a feed are read at a fetch, and the HTML of an item is cut at 1 MiB of characters. A feed over either limit logs `feed is over the limits: not all of it is stored` at every crawl, with the number of entries not read (`entries_not_read`) and cut (`entries_cut`).
+
 A crawl that is due while the previous one is still running is skipped, and logged as `crawl skipped`. After `crawl.max_skipped_runs` skipped crawls in a row (3 by default), the running crawl is taken for stuck: ayame logs `scheduler stopped` and exits, and Docker restarts it. If your schedule is short and a crawl of all your feeds takes several times as long, raise that setting, or set it to 0 to never exit.
 
 With `log.level: DEBUG` in `config.yaml`, each feed also logs `feed crawled`: its status, whether the request sent `If-None-Match` / `If-Modified-Since` (`sent_etag`, `sent_last_modified`), whether a fetched response carried `ETag` / `Last-Modified` (`got_etag`, `got_last_modified`), the URL after redirects (`final_url`) and the time taken (`seconds`).

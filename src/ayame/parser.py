@@ -38,6 +38,10 @@ class ParsedFeed:
     title: str | None
     site_url: str | None
     entries: list[ParsedEntry]
+    # What the limits left out: entries after the first MAX_ENTRIES, and entries
+    # whose HTML was cut at MAX_HTML_CHARS.
+    entries_not_read: int = 0
+    entries_cut: int = 0
 
 
 def _hash(text: str) -> str:
@@ -107,6 +111,7 @@ def parse_feed(
         raise FeedParseError(f"not a feed: {reason}")
 
     entries = []
+    cut = 0
     for e in d.entries[:MAX_ENTRIES]:
         title = e.get("title", "") or ""
         content = e.get("content")
@@ -120,13 +125,15 @@ def parse_feed(
         if link == e.get("id") and not is_http_url(link):
             link = ""
         parsed_time = e.get("published_parsed") or e.get("updated_parsed")
+        kept_html = _cut_html(html)
+        cut += len(kept_html) < len(html)
         entries.append(
             ParsedEntry(
                 # From the whole HTML: the key must not change with the limit.
                 dedup_key=dedup_key(e.get("id"), link, title, html),
                 title=title,
                 author=e.get("author", "") or "",
-                html=_cut_html(html),
+                html=kept_html,
                 url=link,
                 published=_timestamp(parsed_time),
             )
@@ -135,6 +142,8 @@ def parse_feed(
         title=d.feed.get("title") or None,
         site_url=d.feed.get("link") or None,
         entries=entries,
+        entries_not_read=max(len(d.entries) - MAX_ENTRIES, 0),
+        entries_cut=cut,
     )
 
 

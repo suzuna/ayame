@@ -10,6 +10,7 @@ import ayame.crawler
 import ayame.favicon
 import ayame.fetcher
 import ayame.limits
+import ayame.parser
 from ayame.crawler import PARSE_CONCURRENCY
 from ayame.db import get_meta
 from ayame.favicon import find_icon_links
@@ -1161,3 +1162,23 @@ def test_parser_that_does_not_come_back_is_given_up(conn, monkeypatch, caplog):
     # The slots were given back: the next crawl reads all of them.
     assert errors() == {FEED: None, other: None, listed: None}
     assert len(items(conn)) == 3
+
+
+def test_feed_over_the_limits_is_logged(conn, monkeypatch, caplog):
+    monkeypatch.setattr(ayame.parser, "MAX_ENTRIES", 2)
+    monkeypatch.setattr(ayame.parser, "MAX_HTML_CHARS", 5)
+    server = Server()
+    other = "https://t.example/feed"
+    server.routes[FEED] = rss(
+        [{"title": str(n), "guid": str(n), "body": "x" * (n + 5)} for n in range(5)]
+    )
+    server.routes[other] = rss([{"title": "b", "guid": "1", "body": "short"}])
+    crawler = make_crawler(
+        conn, server, feeds=[FEED, other], favicon={"enabled": False}
+    )
+    assert run(crawler.run())
+    assert sorted(r["html"] for r in items(conn)) == ["short", "xxxxx", "xxxxx"]
+    (record,) = [r for r in caplog.records if "over the limits" in r.message]
+    assert record.levelname == "WARNING"
+    assert (record.fields["url"], record.fields["entries_not_read"]) == (FEED, 3)
+    assert record.fields["entries_cut"] == 1
