@@ -287,6 +287,38 @@ def test_content_encoding(conn, encoding, encoded, chunk_size):
     assert server.requests[0].headers["accept-encoding"] == "gzip, deflate"
 
 
+@pytest.mark.parametrize(
+    "encoding, encoded",
+    [
+        ("deflate", raw_deflate(BODY)),
+        ("deflate", zlib.compress(BODY)),
+        ("gzip", gzip.compress(BODY)),
+    ],
+)
+def test_content_encoding_with_a_first_chunk_of_one_byte(conn, encoding, encoded):
+    # The two forms of deflate cannot be told apart from one byte.
+    server = Server()
+
+    async def in_chunks():
+        yield encoded[:1]
+        yield encoded[1:]
+
+    server.routes[FEED] = lambda r: httpx.Response(
+        200, content=in_chunks(), headers={"Content-Encoding": encoding}
+    )
+    crawler = make_crawler(conn, server)
+    assert run(crawler.fetcher.fetch(FEED)).content == BODY
+
+
+def test_deflate_body_of_one_byte_is_empty(conn):
+    server = Server()
+    server.routes[FEED] = lambda r: httpx.Response(
+        200, stream=Body(b"\x78"), headers={"Content-Encoding": "deflate"}
+    )
+    crawler = make_crawler(conn, server)
+    assert run(crawler.fetcher.fetch(FEED)).content == b""
+
+
 def test_gzip_is_decompressed_in_steps(conn, monkeypatch):
     # httpx would decompress this chunk in one piece: 60 MB in memory, and only
     # then the limit is checked.
@@ -418,6 +450,7 @@ def test_redirect_to_another_scheme_fails(conn):
         ("::", False),
         ("fe80::1", False),
         ("fd00::1", False),
+        ("fec0::1", False),  # site-local: deprecated, but not global
         ("ff02::1", False),
         ("::ffff:127.0.0.1", False),  # IPv4-mapped
         ("::ffff:93.184.216.34", True),

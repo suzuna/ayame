@@ -210,8 +210,9 @@ class FeverApi:
         args: list = []
         order = "ORDER BY i.id ASC"
 
-        feed_ids = _ids(params.get("feed_ids"))
-        if feed_ids:
+        # A list without one valid id selects nothing, not everything.
+        if params.get("feed_ids"):
+            feed_ids = _ids(params.get("feed_ids"))
             where.append(f"i.feed_id {IN_IDS}")
             args.append(json.dumps(feed_ids))
         elif params.get("group_ids"):
@@ -292,7 +293,11 @@ class FeverApi:
             )
         elif kind in ("feed", "group") and state == "read" and ids:
             target = ids[0]
-            sql = "UPDATE items SET is_read = 1, read_at = ? WHERE is_read = 0"
+            # Hidden items are not shown to the client: it has not read them.
+            sql = (
+                "UPDATE items SET is_read = 1, read_at = ? "
+                "WHERE is_read = 0 AND is_hidden = 0"
+            )
             args: list = [now]
             if before > 0:
                 sql += " AND fetched_at <= ?"

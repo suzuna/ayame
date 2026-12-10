@@ -106,6 +106,9 @@ def is_public_address(address: str) -> bool:
     except ValueError:
         return False
     if isinstance(ip, ipaddress.IPv6Address):
+        # fec0::/10 is deprecated and no longer reserved, so is_global is true.
+        if ip.is_site_local:
+            return False
         if ip.ipv4_mapped is not None:
             ip = ip.ipv4_mapped
         elif any(ip in network for network in _EMBEDDED_IPV4):
@@ -362,19 +365,26 @@ class _Inflater:
             else [zlib.MAX_WBITS | 16]
         )
         self._zlib = zlib.decompressobj(self._wbits.pop(0))
-        self._fed = False
+        # What is left in _wbits is still to try: the form is not known yet.
+        self._head = b""
 
     def feed(self, data: bytes) -> Iterator[bytes]:
+        if self._wbits:
+            # The other form of deflate shows at the zlib header, which is two
+            # bytes: they are kept until both are here, to be given again.
+            data, self._head = self._head + data, b""
+            if len(data) < 2:
+                self._head = data
+                return
         while True:
             try:
                 piece = self._zlib.decompress(data, INFLATE_STEP)
             except zlib.error:
-                # The other form of deflate shows at the very first bytes.
-                if self._fed or not self._wbits:
+                if not self._wbits:
                     raise
                 self._zlib = zlib.decompressobj(self._wbits.pop(0))
                 continue
-            self._fed = True
+            self._wbits = []
             if piece:
                 yield piece
             data = self._zlib.unconsumed_tail

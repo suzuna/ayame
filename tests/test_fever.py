@@ -307,6 +307,30 @@ def test_hidden_items_are_never_returned(client, app):
         assert 2 not in [i["id"] for i in api(client, query)["items"]], query
 
 
+def test_feed_ids_that_are_all_invalid_select_nothing(client, app):
+    _, b = app.state.feed_ids
+    assert api(client, "items", feed_ids="abc")["items"] == []
+    body = api(client, "items", feed_ids=f"abc,{b}")
+    assert [i["feed_id"] for i in body["items"]] == [b]
+    # An empty value is no filter, as for group_ids.
+    assert len(api(client, "items", feed_ids="")["items"]) == 3
+
+
+@pytest.mark.parametrize("target", ["feed", "group", "all"])
+def test_marking_a_feed_or_a_group_leaves_hidden_items_unread(client, app, target):
+    a, _ = app.state.feed_ids
+    conn = app.state.conn
+    conn.execute("UPDATE items SET is_hidden = 1 WHERE id = 2")
+    gid = api(client, "groups")["groups"][0]["id"]
+    kind, id_ = {"feed": ("feed", a), "group": ("group", gid), "all": ("group", 0)}[
+        target
+    ]
+    body = api(client, mark=kind, **{"as": "read"}, id=str(id_))
+    assert body["unread_item_ids"] == ("" if target == "all" else "3")
+    row = conn.execute("SELECT is_read, read_at FROM items WHERE id = 2").fetchone()
+    assert (row["is_read"], row["read_at"]) == (0, None)
+
+
 def test_rules_are_applied_at_startup(tmp_path):
     db = {"path": str(tmp_path / "ayame.db")}
     app = create_app(
