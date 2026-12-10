@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from ayame.config import Config, DynamicOpml
-from ayame.db import set_meta, transaction
+from ayame.db import LAST_REFRESHED_KEY, set_meta, transaction
 from ayame.favicon import fetch_favicon
 from ayame.fetcher import Fetcher, FetchError, FetchResult
 from ayame.logutil import fields
@@ -26,8 +26,6 @@ from ayame.sync import SourceFeed, apply_opml
 from ayame.urlkey import is_http_url, url_key
 
 log = logging.getLogger(__name__)
-
-LAST_REFRESHED_KEY = "last_refreshed_on_time"
 
 # Feeds parsed at a time. feedparser needs several times the size of a feed, and
 # it is pure Python: under the GIL, more threads would only use more memory.

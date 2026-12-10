@@ -48,6 +48,10 @@ class RuleSet:
         self.rules = rules
         self._cache: dict[tuple[str, str | None], Matcher] = {}
 
+    @property
+    def has_hide_rules(self) -> bool:
+        return any(r.action == "hide" for r in self.rules)
+
     def for_feed(self, feed_key: str, directory: str | None) -> Matcher:
         cache_key = (feed_key, directory)
         matcher = self._cache.get(cache_key)
@@ -74,7 +78,13 @@ class RuleSet:
 
 def recompute_hidden(conn: sqlite3.Connection, rules: RuleSet) -> int:
     """Set is_hidden of every item from the rules. Returns how many changed."""
+    if not rules.has_hide_rules:
+        # Nothing can match: no item is read, however many there are.
+        return conn.execute(
+            "UPDATE items SET is_hidden = 0 WHERE is_hidden = 1"
+        ).rowcount
     with transaction(conn):
+        # Read one by one, not all into memory: the items are many, the changes few.
         rows = conn.execute(
             """
             SELECT i.id, i.title, i.url, i.is_saved, i.is_hidden,
@@ -83,7 +93,7 @@ def recompute_hidden(conn: sqlite3.Connection, rules: RuleSet) -> int:
             JOIN feeds f ON f.id = i.feed_id
             LEFT JOIN directories d ON d.id = f.directory_id
             """
-        ).fetchall()
+        )
         changes = []
         for r in rows:
             hidden = not r["is_saved"] and rules.for_feed(

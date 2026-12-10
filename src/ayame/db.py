@@ -113,8 +113,15 @@ class transaction:
     def __exit__(self, exc_type, exc, tb) -> None:
         if exc_type is None:
             self.conn.execute("COMMIT")
-        else:
+        elif self.conn.in_transaction:
+            # On some errors (a full disk, for one) SQLite has already rolled
+            # back. ROLLBACK would then fail, and its error hide the first one.
             self.conn.execute("ROLLBACK")
+
+
+# The meta key for when the last crawl finished. Written by the crawler, and
+# given to clients by the Fever API.
+LAST_REFRESHED_KEY = "last_refreshed_on_time"
 
 
 def get_meta(conn: sqlite3.Connection, key: str) -> str | None:

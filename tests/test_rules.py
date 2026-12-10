@@ -98,6 +98,35 @@ def test_recompute_hidden(conn):
     assert hidden(conn) == {"PR a", "PR saved"}
 
 
+def test_recompute_hidden_without_hide_rules_reads_no_item(conn):
+    setup_db(conn)
+    recompute_hidden(conn, rules(rule()))
+    assert hidden(conn) == {"PR a", "PR b"}
+
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    # A read rule hides nothing: the items are shown again without a look at them.
+    assert recompute_hidden(conn, rules(rule(action="read"))) == 2
+    conn.set_trace_callback(None)
+    assert statements == ["UPDATE items SET is_hidden = 0 WHERE is_hidden = 1"]
+    assert hidden(conn) == set()
+    assert recompute_hidden(conn, rules()) == 0
+
+
+def test_recompute_hidden_with_many_items(conn):
+    ids = setup_db(conn)
+    conn.executemany(
+        "INSERT INTO items (feed_id, dedup_key, title, url, published_at, fetched_at, last_seen_seq) "
+        "VALUES (?, ?, ?, 'https://x/', 0, 0, 1)",
+        [(ids[B], f"many{n}", "PR" if n % 100 == 0 else "plain") for n in range(5000)],
+    )
+    assert recompute_hidden(conn, rules(rule())) == 2 + 50
+    count = conn.execute("SELECT COUNT(*) FROM items WHERE is_hidden = 1").fetchone()
+    assert count[0] == 2 + 50
+    assert recompute_hidden(conn, rules(rule())) == 0
+    assert not conn.in_transaction
+
+
 def test_unmatched_scopes(conn):
     setup_db(conn)
     rs = rules(

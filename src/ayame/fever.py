@@ -17,8 +17,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 
 from ayame.config import AuthConfig, Config
-from ayame.crawler import LAST_REFRESHED_KEY
-from ayame.db import get_meta
+from ayame.db import LAST_REFRESHED_KEY, get_meta
 from ayame.limits import TooLarge, declares_more_than, read_limited
 from ayame.logutil import fields
 
