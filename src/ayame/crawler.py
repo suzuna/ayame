@@ -21,9 +21,9 @@ from ayame.parser import (
     is_initially_read,
     parse_feed,
 )
-from ayame.rules import RuleSet, recompute_hidden, unmatched_scopes
+from ayame.rules import Matcher, RuleSet, recompute_hidden, unmatched_scopes
 from ayame.sync import SourceFeed, apply_opml
-from ayame.urlkey import is_http_url, url_key
+from ayame.urlkey import is_http_url
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +34,35 @@ PARSE_CONCURRENCY = 2
 FETCHED = "fetched"
 NOT_MODIFIED = "not_modified"
 FAILED = "failed"
+
+
+# A stored item takes only what the feed can change. Its date and read state are
+# kept (read rules apply only when an item arrives), and it is written only if
+# something changed: most fetches bring the same items. The title or URL may
+# have changed, so hiding is decided again.
+_UPSERT_ITEM = """
+    INSERT INTO items (feed_id, dedup_key, title, author, html, url,
+                       published_at, fetched_at, is_read, read_at,
+                       is_hidden, last_seen_seq)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+    ON CONFLICT (feed_id, dedup_key) DO UPDATE SET
+        title = excluded.title, author = excluded.author,
+        html = excluded.html, url = excluded.url,
+        is_hidden = excluded.is_hidden AND NOT items.is_saved
+    WHERE items.title IS NOT excluded.title
+       OR items.author IS NOT excluded.author
+       OR items.html IS NOT excluded.html
+       OR items.url IS NOT excluded.url
+       OR items.is_hidden IS NOT (excluded.is_hidden AND NOT items.is_saved)
+"""
+
+_UPDATE_FETCHED_FEED = """
+    UPDATE feeds SET fetch_seq = ?, etag = ?, last_modified = ?, feed_title = ?, site_url = ?,
+        first_fetched_at = COALESCE(first_fetched_at, ?), last_success_at = ?,
+        last_updated_at = CASE WHEN ? > 0 THEN ? ELSE last_updated_at END,
+        last_error = NULL, consecutive_failures = 0
+    WHERE id = ?
+"""
 
 
 @dataclass(frozen=True)
@@ -153,8 +182,6 @@ class Crawler:
                 "duplicate feed in dynamic OPML",
                 extra=fields(opml=opml.url, url=feed.url),
             )
-        excluded = opml.excluded_keys()
-        kept = [f for f in kept if url_key(f.url) not in excluded]
         apply_opml(
             self.conn,
             opml.url,
@@ -162,6 +189,7 @@ class Crawler:
             opml.directory,
             [SourceFeed(f.url, f.title, opml.directory) for f in kept],
             self.config.archive.feed_title,
+            excluded=opml.excluded_keys(),
         )
         # Remember the validators only once the OPML has been applied, so a
         # broken or empty response is fetched in full again next time.
@@ -247,7 +275,6 @@ class Crawler:
     ) -> int:
         """Store the fetched items and return how many were new."""
         now = self.now()
-        items_config = self.config.items
         with transaction(self.conn) as conn:
             feed = conn.execute(
                 "SELECT fetch_seq, first_fetched_at FROM feeds WHERE id = ?", (feed_id,)
@@ -255,73 +282,24 @@ class Crawler:
             if feed is None:  # removed while we were fetching
                 return 0
             seq = feed["fetch_seq"] + 1
-            first = feed["first_fetched_at"] is None
-            matcher = self.rules.for_feed_id(conn, feed_id)
-            rows = []
-            for entry in parsed.entries:
-                published_at = decide_date(
-                    entry.published, now, items_config.future_tolerance_hours
-                )
-                # read_at stays NULL as for initially read items: otherwise the
-                # client's unread_recently_read would bring the item back as unread.
-                is_read = (
-                    first
-                    and is_initially_read(
-                        published_at, now, items_config.initial_unread_days
-                    )
-                ) or matcher.should_read(entry.title, entry.url)
-                rows.append(
-                    (
-                        feed_id,
-                        entry.dedup_key,
-                        entry.title,
-                        entry.author,
-                        entry.html,
-                        entry.url,
-                        published_at,
-                        now,
-                        int(is_read),
-                        int(matcher.should_hide(entry.title, entry.url)),
-                        seq,
-                    )
-                )
+            rows = self._item_rows(
+                self.rules.for_feed_id(conn, feed_id),
+                feed_id,
+                parsed,
+                seq,
+                first=feed["first_fetched_at"] is None,
+                now=now,
+            )
             count = "SELECT COUNT(*) FROM items WHERE feed_id = ?"
             before = conn.execute(count, (feed_id,)).fetchone()[0]
-            # A stored item takes only what the feed can change. Its date and read
-            # state are kept (read rules apply only when an item arrives), and it is
-            # written only if something changed: most fetches bring the same items.
-            # The title or URL may have changed, so hiding is decided again.
-            conn.executemany(
-                """
-                INSERT INTO items (feed_id, dedup_key, title, author, html, url,
-                                   published_at, fetched_at, is_read, read_at,
-                                   is_hidden, last_seen_seq)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
-                ON CONFLICT (feed_id, dedup_key) DO UPDATE SET
-                    title = excluded.title, author = excluded.author,
-                    html = excluded.html, url = excluded.url,
-                    is_hidden = excluded.is_hidden AND NOT items.is_saved
-                WHERE items.title IS NOT excluded.title
-                   OR items.author IS NOT excluded.author
-                   OR items.html IS NOT excluded.html
-                   OR items.url IS NOT excluded.url
-                   OR items.is_hidden IS NOT (excluded.is_hidden AND NOT items.is_saved)
-                """,
-                rows,
-            )
+            conn.executemany(_UPSERT_ITEM, rows)
             added = conn.execute(count, (feed_id,)).fetchone()[0] - before
             conn.executemany(
                 "UPDATE items SET last_seen_seq = ? WHERE feed_id = ? AND dedup_key = ?",
                 [(seq, feed_id, entry.dedup_key) for entry in parsed.entries],
             )
             conn.execute(
-                """
-                UPDATE feeds SET fetch_seq = ?, etag = ?, last_modified = ?, feed_title = ?, site_url = ?,
-                    first_fetched_at = COALESCE(first_fetched_at, ?), last_success_at = ?,
-                    last_updated_at = CASE WHEN ? > 0 THEN ? ELSE last_updated_at END,
-                    last_error = NULL, consecutive_failures = 0
-                WHERE id = ?
-                """,
+                _UPDATE_FETCHED_FEED,
                 (
                     seq,
                     etag,
@@ -336,6 +314,47 @@ class Crawler:
                 ),
             )
         return added
+
+    def _item_rows(
+        self,
+        matcher: Matcher,
+        feed_id: int,
+        parsed: ParsedFeed,
+        seq: int,
+        first: bool,
+        now: int,
+    ) -> list[tuple]:
+        """The entries as rows for _UPSERT_ITEM. `first`: the feed's first fetch."""
+        items_config = self.config.items
+        rows = []
+        for entry in parsed.entries:
+            published_at = decide_date(
+                entry.published, now, items_config.future_tolerance_hours
+            )
+            # read_at stays NULL as for initially read items: otherwise the
+            # client's unread_recently_read would bring the item back as unread.
+            is_read = (
+                first
+                and is_initially_read(
+                    published_at, now, items_config.initial_unread_days
+                )
+            ) or matcher.should_read(entry.title, entry.url)
+            rows.append(
+                (
+                    feed_id,
+                    entry.dedup_key,
+                    entry.title,
+                    entry.author,
+                    entry.html,
+                    entry.url,
+                    published_at,
+                    now,
+                    int(is_read),
+                    int(matcher.should_hide(entry.title, entry.url)),
+                    seq,
+                )
+            )
+        return rows
 
     def apply_retention(self) -> int:
         days = self.config.retention.days

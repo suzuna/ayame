@@ -125,6 +125,23 @@ def test_apply_empty_list_removes_all_feeds_of_the_opml(conn):
     assert feeds(conn) == {}
 
 
+def test_apply_leaves_out_excluded_feeds(conn):
+    fetched = [
+        SourceFeed("https://x.example/feed", None, None),
+        SourceFeed("https://y.example/feed", None, None),
+    ]
+    apply_opml(conn, OPML_URL, 1, "Mingei", fetched, "archived")
+    assert len(feeds(conn)) == 2
+    # Compared by url_key: the scheme and the case of the host do not matter.
+    opml = make_config(
+        dynamic_opml=[{"url": OPML_URL, "exclude": ["http://X.example/feed"]}]
+    ).dynamic_opml[0]
+    apply_opml(
+        conn, OPML_URL, 1, "Mingei", fetched, "archived", excluded=opml.excluded_keys()
+    )
+    assert feeds(conn) == {"https://y.example/feed": "Mingei"}
+
+
 def test_exclude_applies_at_startup(conn):
     opml_cfg = {"url": OPML_URL, "directory": "Mingei"}
     sync_config(conn, make_config(dynamic_opml=[opml_cfg]))

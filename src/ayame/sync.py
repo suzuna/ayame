@@ -72,7 +72,8 @@ def sync_config(conn: sqlite3.Connection, config: Config) -> None:
         # A changed exclude or directory must be applied even if the OPML itself
         # has not changed, so the first fetch after startup reads it in full.
         conn.execute("DELETE FROM opml_cache")
-        # Apply exclude right away, without waiting for the next OPML fetch.
+        # Apply exclude right away, without waiting for the next OPML fetch
+        # (apply_opml then leaves the excluded feeds out of what it fetched).
         for opml in config.dynamic_opml:
             excluded = opml.excluded_keys()
             if not excluded:
@@ -102,18 +103,25 @@ def apply_opml(
     directory: str | None,
     feeds: list[SourceFeed],
     archive_feed_title: str,
+    excluded: frozenset[str] = frozenset(),
 ) -> None:
-    """Mirror one dynamic OPML: its source becomes exactly `feeds`.
+    """Mirror one dynamic OPML: its source becomes exactly `feeds`, without those
+    whose url_key is in `excluded` (the exclude of the OPML in the config).
 
     The caller must not pass an empty list for an OPML that came back empty (that
     is likely a broken response); an empty list here removes every feed of it.
+    A list that exclude leaves empty is fine: all its feeds are unsubscribed.
     """
     with transaction(conn):
         _replace_source(
             conn,
             opml_source(opml_url),
             priority,
-            [SourceFeed(f.url, f.title, directory) for f in feeds],
+            [
+                SourceFeed(f.url, f.title, directory)
+                for f in feeds
+                if url_key(f.url) not in excluded
+            ],
         )
         _cleanup(conn, archive_feed_title)
 
