@@ -22,11 +22,13 @@ def normalize(text: str) -> str:
 
 @dataclass(frozen=True)
 class _Condition:
-    fields: tuple[str, ...]
-    keywords: tuple[str, ...]  # normalized
+    # None for every item, otherwise (field, normalized keywords) pairs.
+    match: tuple[tuple[str, tuple[str, ...]], ...] | None
 
     def matches(self, values: dict[str, str]) -> bool:
-        return any(k in values[f] for f in self.fields for k in self.keywords)
+        if self.match is None:
+            return True
+        return any(k in values[f] for f, keywords in self.match for k in keywords)
 
 
 class Matcher:
@@ -105,25 +107,40 @@ def recompute_hidden(conn: sqlite3.Connection, rules: RuleSet) -> int:
     return len(changes)
 
 
-def unmatched_scopes(conn: sqlite3.Connection, rules: RuleSet) -> list[Rule]:
-    """Rules whose directory or feed is not subscribed, most likely a typo."""
+@dataclass(frozen=True)
+class UnmatchedScope:
+    """A rule scope that is not subscribed, most likely a typo."""
+
+    directories: tuple[str, ...] | None  # only the ones not subscribed
+    feed: str | None
+
+
+def unmatched_scopes(conn: sqlite3.Connection, rules: RuleSet) -> list[UnmatchedScope]:
+    """The directories and feeds of rule scopes that are not subscribed."""
     feed_keys = {r["url_key"] for r in conn.execute("SELECT url_key FROM feeds")}
-    directories = {r["name"] for r in conn.execute("SELECT name FROM directories")}
-    return [
-        r
-        for r in rules.rules
-        if (r.directory is not None and r.directory not in directories)
-        or (r.feed is not None and url_key(r.feed) not in feed_keys)
-    ]
+    subscribed = {r["name"] for r in conn.execute("SELECT name FROM directories")}
+    unmatched = []
+    for r in rules.rules:
+        if r.directories is not None:
+            missing = tuple(d for d in r.directories if d not in subscribed)
+            if missing:
+                unmatched.append(UnmatchedScope(missing, None))
+        elif r.feed is not None and url_key(r.feed) not in feed_keys:
+            unmatched.append(UnmatchedScope(None, r.feed))
+    return unmatched
 
 
 def _condition(rule: Rule) -> _Condition:
-    return _Condition(rule.fields, tuple(normalize(k) for k in rule.keywords))
+    if rule.match is None:
+        return _Condition(None)
+    return _Condition(
+        tuple((f, tuple(normalize(k) for k in kws)) for f, kws in rule.match)
+    )
 
 
 def _in_scope(rule: Rule, feed_key: str, directory: str | None) -> bool:
-    if rule.directory is not None:
-        return rule.directory == directory
+    if rule.directories is not None:
+        return directory in rule.directories
     if rule.feed is not None:
         return url_key(rule.feed) == feed_key
     return True

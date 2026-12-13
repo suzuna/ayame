@@ -678,8 +678,7 @@ def keyword_rule(action, keywords, fields=("title",), scope="all"):
     return {
         "action": action,
         "scope": scope,
-        "fields": list(fields),
-        "keywords": list(keywords),
+        "match": {f: list(keywords) for f in fields},
     }
 
 
@@ -714,6 +713,21 @@ def test_read_rule_applies_only_to_new_items(conn):
     conn.execute("UPDATE items SET is_read = 0 WHERE title = '速報 new'")
     run(crawler.run())
     assert {r["title"]: r for r in items(conn)}["速報 new"]["is_read"] == 0
+
+
+def test_read_rule_matching_all_items(conn):
+    server = Server()
+    server.routes[FEED] = rss(
+        [
+            {"title": "a", "guid": "1", "date": http_date(NOW)},
+            {"title": "b", "guid": "2", "link": "", "date": http_date(NOW)},
+        ]
+    )
+    rule = {"action": "read", "scope": {"directory": ["News"]}, "match": "all"}
+    run(make_crawler(conn, server, directories={"News": [FEED]}, rules=[rule]).run())
+    rows = items(conn)
+    assert len(rows) == 2 and all(r["is_read"] == 1 for r in rows)
+    assert all(r["is_hidden"] == 0 for r in rows)
 
 
 def test_hide_rule_on_store_and_update(conn):

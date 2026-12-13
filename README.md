@@ -102,22 +102,27 @@ crawl:
 
 ### Rules
 
-Rules are written in `feeds.yaml`, next to the feeds they refer to. They match items whose title or URL contains a keyword, ignoring case and full-width/half-width differences (NFKC). Every key is required.
+Rules are written in `feeds.yaml`, next to the feeds they refer to. Each rule has three keys, all required: what to do (`action`), to which feeds (`scope`), and to which items (`match`).
 
 ```yaml
 rules:
   - action: read # mark new items as read
-    scope: {directory: Tech} # or: all, {feed: https://a.example.com/feed}
-    fields: [title] # title and/or url
-    keywords: [Sale]
+    scope: {directory: Tech} # or: all, {directory: [Tech, News]}, {feed: https://a.example.com/feed}
+    match: {title: [Sale]}
+  - action: read
+    scope: {directory: [News, Web News]}
+    match: all # every item
   - action: hide # never return them from the Fever API
     scope: all
-    fields: [url]
-    keywords: [/sponsored/]
+    match:
+      title: [PR]
+      url: [/sponsored/]
 ```
 
+- `match` is either `all` or keywords for `title`, `url` or both. An item matches when its title contains any of the title keywords, or its URL any of the url keywords, ignoring case and full-width/half-width differences (NFKC).
 - `read` applies only when an item first arrives, so items you mark unread stay unread, and a new rule does not touch items already stored.
-- `hide` is computed again for every item at startup and after each crawl, so removing a rule shows its items again. Starred items are never hidden.
+- `hide` is computed again for every item at startup and after each crawl, so removing a rule shows its items again. Hidden items are left unread, so they come back as unread. Starred items are never hidden.
+- `match: all` is only for `read`. To drop a whole feed, exclude it from its dynamic OPML or remove it from `feeds.yaml`: it is then not fetched at all.
 
 ## Exposing ayame to the internet
 

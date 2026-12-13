@@ -50,13 +50,14 @@ RULE_FIELDS = ("title", "url")
 class Rule:
     """Marks matching items as read on arrival, or hides them from the Fever API.
 
-    The scope is the whole subscription when both directory and feed are None.
+    match is None for every item, otherwise (field, keywords) pairs: an item
+    matches when any keyword is contained in its field, for any of the fields.
+    The scope is the whole subscription when both directories and feed are None.
     """
 
     action: str
-    fields: tuple[str, ...]
-    keywords: tuple[str, ...]
-    directory: str | None = None
+    match: tuple[tuple[str, tuple[str, ...]], ...] | None
+    directories: tuple[str, ...] | None = None
     feed: str | None = None
 
 
@@ -343,7 +344,7 @@ def _parse_rules(raw: Any) -> tuple[Rule, ...]:
 def _parse_rule(raw: Any, where: str) -> Rule:
     if not isinstance(raw, dict):
         raise ConfigError(f"{where}: each rule must be a mapping")
-    keys = {"action", "scope", "fields", "keywords"}
+    keys = {"action", "scope", "match"}
     _reject_unknown(raw, keys, where)
     missing = sorted(keys - set(raw))
     if missing:
@@ -355,51 +356,65 @@ def _parse_rule(raw: Any, where: str) -> Rule:
             f"{where}.action must be one of {', '.join(RULE_ACTIONS)}: {action!r}"
         )
 
-    fields = raw["fields"]
-    if (
-        not isinstance(fields, list)
-        or not fields
-        or not all(f in RULE_FIELDS for f in fields)
-    ):
+    match = _parse_match(raw["match"], f"{where}.match")
+    if match is None and action != "read":
         raise ConfigError(
-            f"{where}.fields must be a non-empty list of {', '.join(RULE_FIELDS)}"
+            f"{where}.match: all is only for read rules: to drop a whole feed,"
+            " exclude it from its OPML or remove it from feeds.yaml"
         )
 
-    keywords = raw["keywords"]
-    if (
-        not isinstance(keywords, list)
-        or not keywords
-        or not all(isinstance(k, str) and k.strip() for k in keywords)
-    ):
+    directories, feed = _parse_rule_scope(raw["scope"], f"{where}.scope")
+    return Rule(action=action, match=match, directories=directories, feed=feed)
+
+
+def _parse_match(
+    raw: Any, where: str
+) -> tuple[tuple[str, tuple[str, ...]], ...] | None:
+    """Returns (field, keywords) pairs, or None for every item."""
+    if raw == "all":
+        return None
+    if not isinstance(raw, dict) or not raw:
         raise ConfigError(
-            f"{where}.keywords must be a non-empty list of non-empty strings"
-            " (quote numbers)"
+            f"{where} must be all or a mapping of {', '.join(RULE_FIELDS)}"
+            f" to keywords: {raw!r}"
         )
+    _reject_unknown(raw, set(RULE_FIELDS), where)
+    pairs = []
+    for field in RULE_FIELDS:
+        if field not in raw:
+            continue
+        keywords = raw[field]
+        if (
+            not isinstance(keywords, list)
+            or not keywords
+            or not all(isinstance(k, str) and k.strip() for k in keywords)
+        ):
+            raise ConfigError(
+                f"{where}.{field} must be a non-empty list of non-empty strings"
+                " (quote numbers)"
+            )
+        pairs.append((field, tuple(dict.fromkeys(keywords))))
+    return tuple(pairs)
 
-    directory, feed = _parse_rule_scope(raw["scope"], f"{where}.scope")
-    return Rule(
-        action=action,
-        fields=tuple(dict.fromkeys(fields)),
-        keywords=tuple(keywords),
-        directory=directory,
-        feed=feed,
-    )
 
-
-def _parse_rule_scope(raw: Any, where: str) -> tuple[str | None, str | None]:
-    """Returns (directory, feed). Both None means all feeds."""
+def _parse_rule_scope(
+    raw: Any, where: str
+) -> tuple[tuple[str, ...] | None, str | None]:
+    """Returns (directories, feed). Both None means all feeds."""
     if raw == "all":
         return None, None
     if not isinstance(raw, dict) or len(raw) != 1:
         raise ConfigError(
-            f"{where} must be all, {{directory: name}} or {{feed: url}}: {raw!r}"
+            f"{where} must be all, {{directory: name}}, {{directory: [names]}}"
+            f" or {{feed: url}}: {raw!r}"
         )
     _reject_unknown(raw, {"directory", "feed"}, where)
     if "directory" in raw:
         directory = raw["directory"]
-        if not isinstance(directory, str) or not directory.strip():
+        names = directory if isinstance(directory, list) else [directory]
+        if not names or not all(isinstance(n, str) and n.strip() for n in names):
             raise ConfigError(f"{where}.directory is invalid: {directory!r}")
-        return directory, None
+        return tuple(dict.fromkeys(names)), None
     feed = raw["feed"]
     if not isinstance(feed, str) or not is_http_url(feed):
         raise ConfigError(f"{where}.feed is not a valid feed url: {feed!r}")

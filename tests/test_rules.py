@@ -8,12 +8,11 @@ A = "https://a.example/feed"
 B = "https://b.example/feed"
 
 
-def rule(action="hide", scope="all", fields=("title",), keywords=("PR",)):
+def rule(action="hide", scope="all", match=None):
     return {
         "action": action,
         "scope": scope,
-        "fields": list(fields),
-        "keywords": list(keywords),
+        "match": {"title": ["PR"]} if match is None else match,
     }
 
 
@@ -29,8 +28,8 @@ def test_normalize_folds_width_and_case():
 
 def test_contains_on_selected_fields():
     m = rules(
-        rule(fields=["title"], keywords=["ＰＲ", "広告"]),
-        rule(action="read", fields=["url"], keywords=["/flash/"]),
+        rule(match={"title": ["ＰＲ", "広告"]}),
+        rule(action="read", match={"url": ["/flash/"]}),
     ).for_feed("a.example/feed", None)
     assert m.should_hide("【pr】新製品", "https://x/")
     assert m.should_hide("記事広告です", None)
@@ -41,9 +40,9 @@ def test_contains_on_selected_fields():
 
 def test_scope():
     rs = rules(
-        rule(scope={"directory": "News"}, keywords=["dir"]),
-        rule(scope={"feed": "http://A.example/feed"}, keywords=["feed"]),
-        rule(scope="all", keywords=["all"]),
+        rule(scope={"directory": "News"}, match={"title": ["dir"]}),
+        rule(scope={"feed": "http://A.example/feed"}, match={"title": ["feed"]}),
+        rule(scope="all", match={"title": ["all"]}),
     )
     in_news = rs.for_feed("b.example/feed", "News")
     feed_a = rs.for_feed("a.example/feed", None)
@@ -52,6 +51,31 @@ def test_scope():
     assert feed_a.should_hide("feed", None) and not in_news.should_hide("feed", None)
     assert all(m.should_hide("all", None) for m in (in_news, feed_a, other))
     assert not other.should_hide("dir feed", None)
+
+
+def test_keywords_apply_only_to_their_own_field():
+    m = rules(
+        rule(match={"title": ["PR"], "url": ["/sponsored/"]}),
+    ).for_feed("a.example/feed", None)
+    assert m.should_hide("PR", "https://x/")
+    assert m.should_hide("plain", "https://x/sponsored/1")
+    assert not m.should_hide("plain", "https://x/pr/1")
+    assert not m.should_hide("/sponsored/", "https://x/")
+
+
+def test_match_all():
+    m = rules(rule(action="read", match="all")).for_feed("a.example/feed", None)
+    assert m.should_read("anything", "https://x/")
+    assert m.should_read(None, None)
+    assert not m.should_hide("anything", "https://x/")
+
+
+def test_scope_with_several_directories():
+    rs = rules(rule(scope={"directory": ["News", "Web News"]}))
+    assert rs.for_feed("a.example/feed", "News").should_hide("PR", None)
+    assert rs.for_feed("b.example/feed", "Web News").should_hide("PR", None)
+    assert not rs.for_feed("c.example/feed", "Tech").should_hide("PR", None)
+    assert not rs.for_feed("d.example/feed", None).should_hide("PR", None)
 
 
 def setup_db(conn: sqlite3.Connection, **raw) -> dict[str, int]:
@@ -132,11 +156,14 @@ def test_unmatched_scopes(conn):
     rs = rules(
         rule(scope={"directory": "News"}),
         rule(scope={"directory": "Nwes"}),
+        rule(scope={"directory": ["News", "Tech", "Nwes"]}),
         rule(scope={"feed": "https://B.example/feed"}),
         rule(scope={"feed": "https://c.example/feed"}),
         rule(),
     )
-    assert [(r.directory, r.feed) for r in unmatched_scopes(conn, rs)] == [
-        ("Nwes", None),
+    # Only the directories not subscribed are reported.
+    assert [(s.directories, s.feed) for s in unmatched_scopes(conn, rs)] == [
+        (("Nwes",), None),
+        (("Tech", "Nwes"), None),
         (None, "https://c.example/feed"),
     ]

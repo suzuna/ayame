@@ -133,11 +133,12 @@ class Crawler:
         if self._scopes_checked:
             return
         self._scopes_checked = True
-        for rule in unmatched_scopes(self.conn, self.rules):
-            log.warning(
-                "rule scope matches no feed",
-                extra=fields(directory=rule.directory, feed=rule.feed),
-            )
+        for scope in unmatched_scopes(self.conn, self.rules):
+            for directory in scope.directories or (None,):
+                log.warning(
+                    "rule scope matches no feed",
+                    extra=fields(directory=directory, feed=scope.feed),
+                )
 
     async def refresh_dynamic_opml(self) -> None:
         for index, opml in enumerate(self.config.dynamic_opml):

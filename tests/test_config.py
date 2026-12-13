@@ -295,33 +295,38 @@ def test_dynamic_opml_exclude_invalid(exclude):
 def test_rules():
     config = make_config(
         rules=[
-            {"action": "hide", "scope": "all", "fields": ["title"], "keywords": ["PR"]},
+            {"action": "hide", "scope": "all", "match": {"title": ["PR"]}},
             {
                 "action": "read",
                 "scope": {"directory": "News"},
-                "fields": ["title", "url"],
-                "keywords": ["速報", "/flash/"],
+                "match": {"url": ["/flash/"], "title": ["速報", "速報"]},
             },
             {
                 "action": "hide",
                 "scope": {"feed": " https://a.example/feed "},
-                "fields": ["url"],
-                "keywords": ["/sponsored/"],
+                "match": {"url": ["/sponsored/"]},
+            },
+            {
+                "action": "read",
+                "scope": {"directory": ["News", "Web News", "News"]},
+                "match": "all",
             },
         ]
     )
-    all_, news, feed = config.rules
-    assert (all_.action, all_.directory, all_.feed) == ("hide", None, None)
-    assert all_.fields == ("title",) and all_.keywords == ("PR",)
-    assert (news.action, news.directory, news.fields) == (
+    all_, news, feed, several = config.rules
+    assert (all_.action, all_.directories, all_.feed) == ("hide", None, None)
+    assert all_.match == (("title", ("PR",)),)
+    # In the order of RULE_FIELDS, without duplicate keywords.
+    assert (news.action, news.directories, news.match) == (
         "read",
-        "News",
-        ("title", "url"),
+        ("News",),
+        (("title", ("速報",)), ("url", ("/flash/",))),
     )
-    assert feed.feed == "https://a.example/feed" and feed.directory is None
+    assert feed.feed == "https://a.example/feed" and feed.directories is None
+    assert several.directories == ("News", "Web News") and several.match is None
 
 
-RULE = {"action": "hide", "scope": "all", "fields": ["title"], "keywords": ["PR"]}
+RULE = {"action": "hide", "scope": "all", "match": {"title": ["PR"]}}
 
 
 @pytest.mark.parametrize(
@@ -329,17 +334,20 @@ RULE = {"action": "hide", "scope": "all", "fields": ["title"], "keywords": ["PR"
     [
         ({"action": None}, "missing keys: action"),
         ({"scope": None}, "missing keys: scope"),
-        ({"fields": None}, "missing keys: fields"),
-        ({"keywords": None}, "missing keys: keywords"),
+        ({"match": None}, "missing keys: match"),
         ({"extra": 1}, "unknown keys"),
+        ({"fields": ["title"]}, "unknown keys in rules\\[0\\]: fields"),
+        ({"keywords": ["PR"]}, "unknown keys in rules\\[0\\]: keywords"),
         ({"action": "delete"}, "action"),
-        ({"fields": []}, "fields"),
-        ({"fields": ["html"]}, "fields"),
-        ({"fields": "title"}, "fields"),
-        ({"keywords": []}, "keywords"),
-        ({"keywords": [""]}, "keywords"),
-        ({"keywords": [2024]}, "keywords"),
-        ({"keywords": "PR"}, "keywords"),
+        ({"match": "all"}, "only for read rules"),
+        ({"match": "everything"}, "match must be all or a mapping"),
+        ({"match": {}}, "match must be all or a mapping"),
+        ({"match": ["PR"]}, "match must be all or a mapping"),
+        ({"match": {"html": ["PR"]}}, "unknown keys in rules\\[0\\].match"),
+        ({"match": {"title": []}}, "match.title"),
+        ({"match": {"title": [""]}}, "match.title"),
+        ({"match": {"title": [2024]}}, "quote numbers"),
+        ({"match": {"title": "PR"}}, "match.title"),
         ({"scope": "everything"}, "scope"),
         ({"scope": {}}, "scope"),
         (
@@ -348,6 +356,9 @@ RULE = {"action": "hide", "scope": "all", "fields": ["title"], "keywords": ["PR"
         ),
         ({"scope": {"group": "A"}}, "unknown keys"),
         ({"scope": {"directory": " "}}, "directory"),
+        ({"scope": {"directory": []}}, "directory"),
+        ({"scope": {"directory": ["A", " "]}}, "directory"),
+        ({"scope": {"directory": ["A", 1]}}, "directory"),
         ({"scope": {"feed": "not a url"}}, "feed"),
     ],
 )
@@ -378,14 +389,14 @@ def test_load_config_reads_settings_and_feeds(tmp_path):
             "crawl:\n  concurrency: 3\n",
             "directories:\n  Tech:\n    - https://a.example/feed\n"
             "rules:\n  - action: read\n    scope: {directory: Tech}\n"
-            "    fields: [title]\n    keywords: [x]\n",
+            "    match: {title: [x]}\n",
         )
     )
     assert config.crawl.concurrency == 3
     assert [(f.url, f.directory) for f in config.feeds] == [
         ("https://a.example/feed", "Tech")
     ]
-    assert config.rules[0].directory == "Tech"
+    assert config.rules[0].directories == ("Tech",)
 
 
 @pytest.mark.parametrize("key", ["directories", "ungrouped", "rules"])

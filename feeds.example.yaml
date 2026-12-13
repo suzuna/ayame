@@ -25,22 +25,29 @@ directories:
 ungrouped:
   - https://example.org/atom.xml
 
-# Keyword rules (optional). Every key is required.
-# A rule matches when any of the keywords is contained in any of the fields.
-# Full-width/half-width forms (NFKC) and case are ignored.
+# Keyword rules (optional). Every key (action, scope, match) is required.
 #   action: read: mark new items as read. Items already stored are not affected
 #   action: hide: never return them from the Fever API (not even in "All").
 #                 Applied again to every item at startup and after each crawl,
-#                 so removing a rule shows its items again.
+#                 so removing a rule shows its items again, still unread.
 #                 Starred items are never hidden
-#   scope: all, {directory: name} or {feed: url}
-#   fields: one or more of title, url
+#   scope: all, {directory: name}, {directory: [name, ...]} or {feed: url}
+#   match: the items the rule applies to, one of:
+#     {title: [keywords], url: [keywords]}: either field or both. An item
+#       matches when its title contains any of the title keywords, or its URL
+#       any of the url keywords. Full-width/half-width forms (NFKC) and case
+#       are ignored
+#     all: every item. Only for read: to drop a whole feed, exclude it from
+#       its OPML or remove it from this file
 rules:
   - action: read
     scope: {directory: Tech}
-    fields: [title]
-    keywords: [Breaking]
+    match: {title: [Breaking]}
+  - action: read
+    scope: {directory: [Shared, Tech]}
+    match: all
   - action: hide
     scope: all
-    fields: [title, url]
-    keywords: [PR, /sponsored/]
+    match:
+      title: [PR]
+      url: [/sponsored/]

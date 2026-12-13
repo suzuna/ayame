@@ -347,7 +347,7 @@ def test_rules_are_applied_at_startup(tmp_path):
     )
     conn.close()
 
-    rule = {"action": "hide", "scope": "all", "fields": ["title"], "keywords": ["pr"]}
+    rule = {"action": "hide", "scope": "all", "match": {"title": ["pr"]}}
     app = create_app(
         make_config(ungrouped=["https://b.example/feed"], database=db, rules=[rule]),
         AUTH,
