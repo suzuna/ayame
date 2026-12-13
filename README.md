@@ -66,7 +66,7 @@ docker compose restart
 The configuration is split into two files in the same directory:
 
 - `config.yaml`: settings such as `crawl` and `retention`. See `config.example.yaml` for all options and their defaults.
-- `feeds.yaml`: your subscriptions (`directories`, `feeds`, `dynamic_opml`) and keyword `rules`. See `feeds.example.yaml`.
+- `feeds.yaml`: your subscriptions (`directories`, `ungrouped`) and keyword `rules`. See `feeds.example.yaml`.
 
 A long list of feeds does not bury the settings, and each change in git is either about your subscriptions or about the settings. `feeds.yaml` looks like this:
 
@@ -76,16 +76,16 @@ directories:
     - https://a.example.com/feed
     - url: https://e.example.com/feed # a mapping when you set a title
       title: Blog E # defaults to the feed's own title
-feeds: # feeds without a directory
+  Shared:
+    - opml: https://c.example.com/subscriptions.opml # a dynamic OPML
+      exclude: # feeds in this OPML not to subscribe to (optional)
+        - https://d.example.com/feed
+    - https://f.example.com/feed # a feed of your own, next to the OPML
+ungrouped: # feeds and dynamic OPML without a directory
   - https://b.example.com/feed
-dynamic_opml:
-  - url: https://c.example.com/subscriptions.opml
-    directory: Dynamic OPML
-    exclude: # feeds in this OPML not to subscribe to (optional)
-      - https://d.example.com/feed
 ```
 
-A dynamic OPML is fetched at every crawl and mirrored: feeds removed from it are unsubscribed, unless they are also listed in `directories` or `feeds`. Starred items of an unsubscribed feed are not deleted but moved to a special feed named `archived` (`archive.feed_title`), whether the feed left the OPML or you removed it from `feeds.yaml`.
+A dynamic OPML is fetched at every crawl and mirrored: its feeds are put in the directory it is written in, and feeds removed from it are unsubscribed, unless you also wrote them yourself in `directories` or `ungrouped`. A feed in two dynamic OPML takes the directory and title of the one written first (`directories` from the top, then `ungrouped`); a feed you wrote yourself always takes yours. Starred items of an unsubscribed feed are not deleted but moved to a special feed named `archived` (`archive.feed_title`), whether the feed left the OPML or you removed it from `feeds.yaml`.
 
 ### Feeds on a private network
 

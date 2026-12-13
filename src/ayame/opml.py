@@ -111,7 +111,7 @@ def to_yaml_fragment(feeds: list[OpmlFeed], titles: bool = True) -> str:
     if directories:
         doc["directories"] = directories
     if plain:
-        doc["feeds"] = plain
+        doc["ungrouped"] = plain
     if not doc:
         return ""
     return yaml.safe_dump(doc, allow_unicode=True, sort_keys=False, width=1000)

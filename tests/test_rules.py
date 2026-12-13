@@ -55,7 +55,7 @@ def test_scope():
 
 
 def setup_db(conn: sqlite3.Connection, **raw) -> dict[str, int]:
-    config = make_config(directories={"News": [A]}, feeds=[B], **raw)
+    config = make_config(directories={"News": [A]}, ungrouped=[B], **raw)
     sync_config(conn, config)
     ids = {r["url"]: r["id"] for r in conn.execute("SELECT id, url FROM feeds")}
     for n, (feed, title, saved) in enumerate(

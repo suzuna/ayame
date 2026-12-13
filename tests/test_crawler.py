@@ -42,7 +42,7 @@ from tests.conftest import (
 def test_url_taken_from_the_id_is_removed_from_a_stored_item(conn):
     server = Server()
     server.routes[FEED] = atom(URN)
-    crawler = make_crawler(conn, server, feeds=[FEED], favicon={"enabled": False})
+    crawler = make_crawler(conn, server, ungrouped=[FEED], favicon={"enabled": False})
     run(crawler.run())
     # As a version that kept the id as URL stored it.
     conn.execute("UPDATE items SET url = 'urn:uuid:2', is_read = 1")
@@ -64,7 +64,7 @@ def test_response_that_is_not_a_feed_does_not_erase_the_feed(conn, body, content
     # A server in trouble may answer 200 with nothing, or with an error page.
     server = Server()
     server.routes[FEED] = rss([{"title": "a", "guid": "1"}], title="Mine")
-    crawler = make_crawler(conn, server, feeds=[FEED], favicon={"enabled": False})
+    crawler = make_crawler(conn, server, ungrouped=[FEED], favicon={"enabled": False})
     run(crawler.run())
     headers = {"ETag": '"error page"'}
     if content_type:
@@ -87,7 +87,7 @@ def test_feed_with_a_bad_character_reference_fails_without_a_traceback(conn, cap
     server.routes[FEED] = rss([{"title": "x&#xD800;y", "guid": "1"}])
     server.routes[other] = rss([{"title": "b", "guid": "1"}])
     crawler = make_crawler(
-        conn, server, feeds=[FEED, other], favicon={"enabled": False}
+        conn, server, ungrouped=[FEED, other], favicon={"enabled": False}
     )
     assert run(crawler.run())
     errors = dict(conn.execute("SELECT url, last_error FROM feeds"))
@@ -105,7 +105,7 @@ def test_slow_feed_fails_and_later_crawls_run(conn):
     crawler = make_crawler(
         conn,
         server,
-        feeds=[FEED, other],
+        ungrouped=[FEED, other],
         crawl={"total_timeout_seconds": 0.05},
         favicon={"enabled": False},
     )
@@ -131,7 +131,7 @@ def test_validator_that_is_not_ascii_is_not_kept(conn, encoding):
             (b"Last-Modified", modified.encode()),
         ],
     )
-    crawler = make_crawler(conn, server, feeds=[FEED], favicon={"enabled": False})
+    crawler = make_crawler(conn, server, ungrouped=[FEED], favicon={"enabled": False})
     run(crawler.run())
     run(crawler.run())
     row = conn.execute(
@@ -154,8 +154,7 @@ def test_stored_validator_that_is_not_ascii_is_not_sent(conn):
     crawler = make_crawler(
         conn,
         server,
-        feeds=[FEED],
-        dynamic_opml=[{"url": OPML_URL}],
+        ungrouped=[FEED, {"opml": OPML_URL}],
         favicon={"enabled": False},
     )
     conn.execute("UPDATE feeds SET etag = ?, last_modified = ?", ('"café"', "火曜日"))
@@ -189,7 +188,7 @@ def test_first_fetch_marks_old_items_read_and_dedups(conn):
             {"title": "future", "guid": "4", "date": http_date(NOW + 10 * DAY)},
         ]
     )
-    crawler = make_crawler(conn, server, feeds=[FEED])
+    crawler = make_crawler(conn, server, ungrouped=[FEED])
     run(crawler.run())
     rows = {r["title"]: r for r in items(conn)}
     assert rows["new"]["is_read"] == 0
@@ -217,7 +216,7 @@ def test_first_fetch_marks_old_items_read_and_dedups(conn):
 def test_update_keeps_read_state(conn):
     server = Server()
     server.routes[FEED] = rss([{"title": "a", "guid": "1", "date": http_date(NOW)}])
-    crawler = make_crawler(conn, server, feeds=[FEED])
+    crawler = make_crawler(conn, server, ungrouped=[FEED])
     run(crawler.run())
     conn.execute("UPDATE items SET is_read = 1")
     server.routes[FEED] = rss([{"title": "a2", "guid": "1", "date": http_date(NOW)}])
@@ -236,7 +235,7 @@ def test_conditional_get(conn):
         )
 
     server.routes[FEED] = handler
-    crawler = make_crawler(conn, server, feeds=[FEED], favicon={"enabled": False})
+    crawler = make_crawler(conn, server, ungrouped=[FEED], favicon={"enabled": False})
     run(crawler.run())
     run(crawler.run())
     assert server.requests[1].headers["if-none-match"] == '"v1"'
@@ -266,7 +265,7 @@ def test_feed_crawled_debug_log(conn, caplog):
     server.routes[FEED] = handler
     server.routes[old] = lambda r: httpx.Response(301, headers={"Location": FEED})
     crawler = make_crawler(
-        conn, server, feeds=[FEED, old, missing], favicon={"enabled": False}
+        conn, server, ungrouped=[FEED, old, missing], favicon={"enabled": False}
     )
     with caplog.at_level(logging.DEBUG, logger="ayame.crawler"):
         run(crawler.run())
@@ -293,7 +292,7 @@ def test_feed_crawled_debug_log(conn, caplog):
 def test_feed_crawled_is_not_logged_at_info(conn, caplog):
     server = Server()
     server.routes[FEED] = rss([{"title": "a", "guid": "1"}])
-    crawler = make_crawler(conn, server, feeds=[FEED], favicon={"enabled": False})
+    crawler = make_crawler(conn, server, ungrouped=[FEED], favicon={"enabled": False})
     with caplog.at_level(logging.INFO, logger="ayame.crawler"):
         run(crawler.run())
     assert feed_logs(caplog) == {}
@@ -301,7 +300,7 @@ def test_feed_crawled_is_not_logged_at_info(conn, caplog):
 
 def test_failure_is_recorded(conn):
     server = Server()
-    crawler = make_crawler(conn, server, feeds=[FEED], favicon={"enabled": False})
+    crawler = make_crawler(conn, server, ungrouped=[FEED], favicon={"enabled": False})
     run(crawler.run())
     run(crawler.run())
     row = conn.execute("SELECT last_error, consecutive_failures FROM feeds").fetchone()
@@ -319,7 +318,7 @@ def test_retention_keeps_items_still_in_feed(conn):
         conn,
         server,
         clock=clock,
-        feeds=[FEED],
+        ungrouped=[FEED],
         retention={"days": 10},
         favicon={"enabled": False},
     )
@@ -344,7 +343,7 @@ def test_retention_disabled(conn):
         conn,
         server,
         clock=clock,
-        feeds=[FEED],
+        ungrouped=[FEED],
         retention={"days": 0},
         favicon={"enabled": False},
     )
@@ -365,7 +364,7 @@ def test_dynamic_opml_in_crawl(conn):
     crawler = make_crawler(
         conn,
         server,
-        dynamic_opml=[{"url": opml_url, "directory": "Mingei"}],
+        directories={"Mingei": [{"opml": opml_url}]},
         favicon={"enabled": False},
     )
     run(crawler.run())
@@ -420,7 +419,7 @@ def test_site_page_and_opml_are_parsed_off_the_event_loop(conn, monkeypatch):
 
     monkeypatch.setattr(ayame.crawler, "parse_opml", spy("opml", parse_opml))
     monkeypatch.setattr(ayame.favicon, "find_icon_links", spy("page", find_icon_links))
-    crawler = make_crawler(conn, server, dynamic_opml=[{"url": OPML_URL}])
+    crawler = make_crawler(conn, server, ungrouped=[{"opml": OPML_URL}])
     run(crawler.run())
     assert conn.execute("SELECT COUNT(*) FROM favicons").fetchone()[0] == 1
     assert threads.keys() == {"opml", "page"}
@@ -432,7 +431,7 @@ def test_favicon_failure_waits_retry_days(conn):
     server.routes[FEED] = rss([], link="https://s.example/")
     clock = Clock(NOW)
     crawler = make_crawler(
-        conn, server, clock=clock, feeds=[FEED], favicon={"retry_days": 7}
+        conn, server, clock=clock, ungrouped=[FEED], favicon={"retry_days": 7}
     )
     run(crawler.run())
     count = len(server.requests)
@@ -456,7 +455,7 @@ def test_retention_keeps_starred_items(conn):
         conn,
         server,
         clock=clock,
-        feeds=[FEED],
+        ungrouped=[FEED],
         retention={"days": 10},
         favicon={"enabled": False},
     )
@@ -482,7 +481,7 @@ def test_retention_keep_saved_disabled(conn):
         conn,
         server,
         clock=clock,
-        feeds=[FEED],
+        ungrouped=[FEED],
         retention={"days": 10, "keep_saved": False},
         favicon={"enabled": False},
     )
@@ -501,7 +500,7 @@ def test_archive_feed_is_not_crawled_and_follows_retention(conn):
     server.routes[FEED] = rss([{"title": "a", "guid": "1"}])
     clock = Clock(NOW)
     crawler = make_crawler(
-        conn, server, clock=clock, feeds=[FEED], retention={"days": 10}
+        conn, server, clock=clock, ungrouped=[FEED], retention={"days": 10}
     )
     run(crawler.run())
     conn.execute("UPDATE items SET is_saved = 1")
@@ -533,7 +532,7 @@ def test_crawl_logs_start_and_summary(conn, caplog):
     crawler = make_crawler(
         conn,
         server,
-        feeds=[FEED, feed2, "https://s.example/missing"],
+        ungrouped=[FEED, feed2, "https://s.example/missing"],
         favicon={"enabled": False},
     )
     with caplog.at_level(logging.INFO, logger="ayame.crawler"):
@@ -566,7 +565,7 @@ def test_empty_opml_changes_nothing(conn):
         '<outline text="X" xmlUrl="https://x.example/feed"/>'
     )
     crawler = make_crawler(
-        conn, server, dynamic_opml=[{"url": OPML_URL}], favicon={"enabled": False}
+        conn, server, ungrouped=[{"opml": OPML_URL}], favicon={"enabled": False}
     )
     run(crawler.run())
     server.routes[OPML_URL] = opml()
@@ -583,7 +582,7 @@ def test_exclude_skips_feeds_in_opml(conn):
     crawler = make_crawler(
         conn,
         server,
-        dynamic_opml=[{"url": OPML_URL, "exclude": ["https://x.example/feed"]}],
+        ungrouped=[{"opml": OPML_URL, "exclude": ["https://x.example/feed"]}],
         favicon={"enabled": False},
     )
     run(crawler.run())
@@ -597,13 +596,13 @@ def test_all_feeds_excluded_removes_them(conn):
         '<outline text="X" xmlUrl="https://x.example/feed"/>'
     )
     crawler = make_crawler(
-        conn, server, dynamic_opml=[{"url": OPML_URL}], favicon={"enabled": False}
+        conn, server, ungrouped=[{"opml": OPML_URL}], favicon={"enabled": False}
     )
     run(crawler.run())
     assert opml_feeds(conn) == ["https://x.example/feed"]
 
     crawler.config = make_config(
-        dynamic_opml=[{"url": OPML_URL, "exclude": ["https://x.example/feed"]}],
+        ungrouped=[{"opml": OPML_URL, "exclude": ["https://x.example/feed"]}],
         favicon={"enabled": False},
     )
     run(crawler.run())
@@ -625,7 +624,7 @@ def test_dynamic_opml_conditional_get(conn):
         opml('<outline text="X" xmlUrl="https://x.example/feed"/>')
     )
     crawler = make_crawler(
-        conn, server, dynamic_opml=[{"url": OPML_URL}], favicon={"enabled": False}
+        conn, server, ungrouped=[{"opml": OPML_URL}], favicon={"enabled": False}
     )
     run(crawler.run())
     run(crawler.run())
@@ -639,7 +638,7 @@ def test_empty_opml_is_not_cached(conn):
     server = Server()
     server.routes[OPML_URL] = opml_with_etag(opml())
     crawler = make_crawler(
-        conn, server, dynamic_opml=[{"url": OPML_URL}], favicon={"enabled": False}
+        conn, server, ungrouped=[{"opml": OPML_URL}], favicon={"enabled": False}
     )
     run(crawler.run())
     run(crawler.run())
@@ -655,9 +654,9 @@ def test_startup_forgets_opml_cache_so_config_changes_apply(conn):
             '<outline text="Y" xmlUrl="https://y.example/feed"/>',
         )
     )
-    excluded = {"url": OPML_URL, "exclude": ["https://x.example/feed"]}
+    excluded = {"opml": OPML_URL, "exclude": ["https://x.example/feed"]}
     crawler = make_crawler(
-        conn, server, dynamic_opml=[excluded], favicon={"enabled": False}
+        conn, server, ungrouped=[excluded], favicon={"enabled": False}
     )
     run(crawler.run())
     assert opml_feeds(conn) == ["https://y.example/feed"]
@@ -665,7 +664,7 @@ def test_startup_forgets_opml_cache_so_config_changes_apply(conn):
     # Restart without the exclude: the OPML itself has not changed (it would
     # answer 304), but x must come back.
     crawler.config = make_config(
-        dynamic_opml=[{"url": OPML_URL}], favicon={"enabled": False}
+        ungrouped=[{"opml": OPML_URL}], favicon={"enabled": False}
     )
     sync_config(conn, crawler.config)
     run(crawler.run())
@@ -689,7 +688,7 @@ def test_read_rule_applies_only_to_new_items(conn):
     server.routes[FEED] = rss(
         [{"title": "速報 old", "guid": "1", "date": http_date(NOW)}]
     )
-    run(make_crawler(conn, server, feeds=[FEED]).run())
+    run(make_crawler(conn, server, ungrouped=[FEED]).run())
 
     # The rule is added later: the item already stored stays unread.
     server.routes[FEED] = rss(
@@ -700,7 +699,7 @@ def test_read_rule_applies_only_to_new_items(conn):
         ]
     )
     crawler = make_crawler(
-        conn, server, feeds=[FEED], rules=[keyword_rule("read", ["速報"])]
+        conn, server, ungrouped=[FEED], rules=[keyword_rule("read", ["速報"])]
     )
     run(crawler.run())
     rows = {r["title"]: r for r in items(conn)}
@@ -728,7 +727,7 @@ def test_hide_rule_on_store_and_update(conn):
     crawler = make_crawler(
         conn,
         server,
-        feeds=[FEED],
+        ungrouped=[FEED],
         rules=[
             keyword_rule("hide", ["/sponsored/"], fields=["url"], scope={"feed": FEED}),
             keyword_rule("hide", ["ＮＧ"]),
@@ -763,7 +762,7 @@ def test_hide_rule_follows_dynamic_opml_directory(conn):
     crawler = make_crawler(
         conn,
         server,
-        dynamic_opml=[{"url": OPML_URL, "directory": "Shared"}],
+        directories={"Shared": [{"opml": OPML_URL}]},
         rules=[keyword_rule("hide", ["PR"], scope={"directory": "Shared"})],
         favicon={"enabled": False},
     )
@@ -777,7 +776,7 @@ def test_rule_scope_without_feed_is_warned_once(conn, caplog):
     crawler = make_crawler(
         conn,
         server,
-        feeds=[FEED],
+        ungrouped=[FEED],
         rules=[keyword_rule("hide", ["x"], scope={"directory": "Nwes"})],
         favicon={"enabled": False},
     )
@@ -805,7 +804,7 @@ def test_deeply_nested_dynamic_opml_is_unreadable(conn, caplog):
         + "</outline>" * depth
     )
     crawler = make_crawler(
-        conn, server, dynamic_opml=[{"url": OPML_URL}], favicon={"enabled": False}
+        conn, server, ungrouped=[{"opml": OPML_URL}], favicon={"enabled": False}
     )
     assert run(crawler.run())
     assert "dynamic OPML unreadable" in caplog.text
@@ -822,7 +821,7 @@ def test_bad_url_in_dynamic_opml_is_skipped(conn):
     )
     server.routes["https://x.example/feed"] = rss([{"title": "a", "guid": "1"}])
     crawler = make_crawler(
-        conn, server, dynamic_opml=[{"url": OPML_URL}], favicon={"enabled": False}
+        conn, server, ungrouped=[{"opml": OPML_URL}], favicon={"enabled": False}
     )
     assert run(crawler.run())
     assert opml_feeds(conn) == ["https://x.example/feed"]
@@ -845,7 +844,7 @@ def test_unexpected_error_in_one_opml_does_not_stop_the_crawl(conn, caplog):
     crawler = make_crawler(
         conn,
         server,
-        dynamic_opml=[{"url": broken}, {"url": OPML_URL}],
+        ungrouped=[{"opml": broken}, {"opml": OPML_URL}],
         favicon={"enabled": False},
     )
     assert run(crawler.run())
@@ -870,8 +869,7 @@ def test_http_errors_that_are_not_transport_errors_are_feed_failures(conn, error
     crawler = make_crawler(
         conn,
         server,
-        feeds=[FEED],
-        dynamic_opml=[{"url": OPML_URL}],
+        ungrouped=[FEED, {"opml": OPML_URL}],
         favicon={"enabled": False},
     )
     assert run(crawler.run())
@@ -889,7 +887,7 @@ def test_store_failure_does_not_stop_the_crawl(conn, caplog):
     server.routes[FEED] = rss([{"title": "a", "guid": "1"}])
     server.routes[other] = rss([{"title": "b", "guid": "1"}])
     crawler = make_crawler(
-        conn, server, feeds=[FEED, other], favicon={"enabled": False}
+        conn, server, ungrouped=[FEED, other], favicon={"enabled": False}
     )
     ids = {r["url"]: r["id"] for r in conn.execute("SELECT id, url FROM feeds")}
     store = crawler.store
@@ -915,7 +913,7 @@ def test_store_failure_does_not_stop_the_crawl(conn, caplog):
 
 def test_failure_that_cannot_be_recorded_does_not_stop_the_crawl(conn):
     server = Server()
-    crawler = make_crawler(conn, server, feeds=[FEED], favicon={"enabled": False})
+    crawler = make_crawler(conn, server, ungrouped=[FEED], favicon={"enabled": False})
 
     def broken(*args):
         raise sqlite3.OperationalError("disk is full")
@@ -928,7 +926,7 @@ def test_failure_that_cannot_be_recorded_does_not_stop_the_crawl(conn):
 def test_favicon_failure_does_not_stop_the_crawl(conn):
     server = Server()
     server.routes[FEED] = rss([], link="http://[::1/")  # urlsplit raises on this
-    crawler = make_crawler(conn, server, feeds=[FEED])
+    crawler = make_crawler(conn, server, ungrouped=[FEED])
     assert run(crawler.run())
     assert conn.execute("SELECT favicon_checked_at FROM feeds").fetchone()[0] == NOW
     assert crawl_finished(conn)
@@ -948,7 +946,7 @@ def test_encoding_declared_only_in_http_header(conn):
         content=body,
         headers={"Content-Type": "application/rss+xml; charset=Shift_JIS"},
     )
-    crawler = make_crawler(conn, server, feeds=[FEED], favicon={"enabled": False})
+    crawler = make_crawler(conn, server, ungrouped=[FEED], favicon={"enabled": False})
     run(crawler.run())
     assert [r["title"] for r in items(conn)] == ["日本語のタイトル"]
     assert conn.execute("SELECT feed_title FROM feeds").fetchone()[0] == "フィード"
@@ -966,7 +964,7 @@ def test_utf8_feed_is_read_whatever_the_content_type(conn):
             200, content=body, headers=h
         )
     urls = [f"https://s.example/feed{n}" for n in range(4)]
-    crawler = make_crawler(conn, server, feeds=urls, favicon={"enabled": False})
+    crawler = make_crawler(conn, server, ungrouped=urls, favicon={"enabled": False})
     run(crawler.run())
     assert [r["title"] for r in items(conn)] == ["日本語"] * 4
 
@@ -981,7 +979,7 @@ def test_feed_is_parsed_off_the_event_loop(conn, monkeypatch):
         return parse_feed(*args)
 
     monkeypatch.setattr(ayame.crawler, "parse_feed", spy)
-    crawler = make_crawler(conn, server, feeds=[FEED], favicon={"enabled": False})
+    crawler = make_crawler(conn, server, ungrouped=[FEED], favicon={"enabled": False})
     run(crawler.run())
     assert len(items(conn)) == 1
     assert threads and threads[0] is not threading.main_thread()
@@ -1007,7 +1005,11 @@ def test_fetched_feeds_do_not_pile_up_while_they_wait_for_a_parser(conn, monkeyp
 
     monkeypatch.setattr(ayame.crawler, "parse_feed", slow_parse)
     crawler = make_crawler(
-        conn, server, feeds=urls, crawl={"concurrency": 3}, favicon={"enabled": False}
+        conn,
+        server,
+        ungrouped=urls,
+        crawl={"concurrency": 3},
+        favicon={"enabled": False},
     )
 
     async def crawl():
@@ -1036,7 +1038,7 @@ def test_feed_that_cannot_be_parsed_gives_its_slot_back(conn):
     crawler = make_crawler(
         conn,
         server,
-        feeds=[FEED, other],
+        ungrouped=[FEED, other],
         crawl={"concurrency": 1},
         favicon={"enabled": False},
     )
@@ -1055,7 +1057,7 @@ def test_unchanged_items_are_not_rewritten(conn):
     server = Server()
     feed = [{"title": "a", "guid": "1", "body": "x"}, {"title": "b", "guid": "2"}]
     server.routes[FEED] = rss(feed)
-    crawler = make_crawler(conn, server, feeds=[FEED], favicon={"enabled": False})
+    crawler = make_crawler(conn, server, ungrouped=[FEED], favicon={"enabled": False})
     run(crawler.run())
     # Counts every UPDATE that writes the content of an item, changed or not.
     conn.execute("CREATE TABLE rewrites (id INTEGER)")
@@ -1084,7 +1086,7 @@ def test_same_item_twice_in_one_fetch_is_stored_once(conn, caplog):
     server.routes[FEED] = rss(
         [{"title": "first", "guid": "1"}, {"title": "second", "guid": "1"}]
     )
-    crawler = make_crawler(conn, server, feeds=[FEED], favicon={"enabled": False})
+    crawler = make_crawler(conn, server, ungrouped=[FEED], favicon={"enabled": False})
     with caplog.at_level(logging.INFO, logger="ayame.crawler"):
         run(crawler.run())
     assert [r["title"] for r in items(conn)] == ["second"]
@@ -1096,7 +1098,7 @@ def test_starred_item_is_not_hidden_when_it_changes(conn):
     server = Server()
     server.routes[FEED] = rss([{"title": "a", "guid": "1"}])
     crawler = make_crawler(
-        conn, server, feeds=[FEED], rules=[keyword_rule("hide", ["PR"])]
+        conn, server, ungrouped=[FEED], rules=[keyword_rule("hide", ["PR"])]
     )
     feed_id = conn.execute("SELECT id FROM feeds").fetchone()["id"]
     crawler.store(feed_id, parse_feed(server.routes[FEED], FEED, True), None, None)
@@ -1136,8 +1138,7 @@ def test_parser_that_does_not_come_back_is_given_up(conn, monkeypatch, caplog):
     crawler = make_crawler(
         conn,
         server,
-        feeds=[FEED, other],
-        dynamic_opml=[{"url": OPML_URL}],
+        ungrouped=[FEED, other, {"opml": OPML_URL}],
         crawl={"concurrency": 1},
     )
 
@@ -1174,7 +1175,7 @@ def test_feed_over_the_limits_is_logged(conn, monkeypatch, caplog):
     )
     server.routes[other] = rss([{"title": "b", "guid": "1", "body": "short"}])
     crawler = make_crawler(
-        conn, server, feeds=[FEED, other], favicon={"enabled": False}
+        conn, server, ungrouped=[FEED, other], favicon={"enabled": False}
     )
     assert run(crawler.run())
     assert sorted(r["html"] for r in items(conn)) == ["short", "xxxxx", "xxxxx"]

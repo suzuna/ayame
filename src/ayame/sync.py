@@ -3,7 +3,7 @@
 Every feed remembers where it came from (its sources). A feed is deleted
 only when no source is left. The source with the smallest priority decides
 the URL, title and directory: YAML is 0, dynamic OPML is its position in the
-config plus 1.
+config plus 1 (directories from the top, then ungrouped).
 
 Starred items of a deleted feed are moved to the virtual archive feed first.
 """

@@ -19,7 +19,7 @@ def test_yaml_add_and_remove(conn):
         conn,
         make_config(
             directories={"A": ["https://a.example/feed"]},
-            feeds=["https://b.example/feed"],
+            ungrouped=["https://b.example/feed"],
         ),
     )
     assert feeds(conn) == {
@@ -27,28 +27,28 @@ def test_yaml_add_and_remove(conn):
         "https://b.example/feed": None,
     }
 
-    sync_config(conn, make_config(feeds=["https://b.example/feed"]))
+    sync_config(conn, make_config(ungrouped=["https://b.example/feed"]))
     assert feeds(conn) == {"https://b.example/feed": None}
     assert conn.execute("SELECT COUNT(*) FROM directories").fetchone()[0] == 0
 
 
 def test_yaml_url_change_keeps_feed_identity(conn):
-    sync_config(conn, make_config(feeds=["http://b.example/feed"]))
+    sync_config(conn, make_config(ungrouped=["http://b.example/feed"]))
     feed_id = conn.execute("SELECT id FROM feeds").fetchone()[0]
-    sync_config(conn, make_config(feeds=["https://b.example/feed"]))
+    sync_config(conn, make_config(ungrouped=["https://b.example/feed"]))
     row = conn.execute("SELECT id, url FROM feeds").fetchone()
     assert (row["id"], row["url"]) == (feed_id, "https://b.example/feed")
 
 
 def test_stored_keys_follow_a_change_of_url_key(conn):
     # As stored before an empty path became the same as "/".
-    sync_config(conn, make_config(feeds=["https://b.example/"]))
+    sync_config(conn, make_config(ungrouped=["https://b.example/"]))
     feed_id = conn.execute("SELECT id FROM feeds").fetchone()[0]
     conn.execute("UPDATE feeds SET url = 'https://b.example', url_key = 'b.example'")
     conn.execute("UPDATE feed_sources SET url = 'https://b.example'")
     add_item(conn, "https://b.example", "kept", False)
 
-    sync_config(conn, make_config(feeds=["https://b.example"]))
+    sync_config(conn, make_config(ungrouped=["https://b.example"]))
     row = conn.execute("SELECT id, url_key FROM feeds").fetchone()
     assert (row["id"], row["url_key"]) == (feed_id, "b.example/")
     assert conn.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 1
@@ -56,7 +56,9 @@ def test_stored_keys_follow_a_change_of_url_key(conn):
 
 def test_feed_whose_new_key_is_taken_is_deleted(conn):
     # Subscribed twice before the two URLs became the same feed.
-    sync_config(conn, make_config(feeds=["https://b.example/", "https://c.example/"]))
+    sync_config(
+        conn, make_config(ungrouped=["https://b.example/", "https://c.example/"])
+    )
     ids = {r["url"]: r["id"] for r in conn.execute("SELECT id, url FROM feeds")}
     kept, old = ids["https://b.example/"], ids["https://c.example/"]
     conn.execute(
@@ -69,7 +71,7 @@ def test_feed_whose_new_key_is_taken_is_deleted(conn):
     add_item(conn, "https://b.example", "plain", False)
     add_item(conn, "https://b.example", "starred", True)
 
-    sync_config(conn, make_config(feeds=["https://b.example/"]))
+    sync_config(conn, make_config(ungrouped=["https://b.example/"]))
     assert [
         r["id"] for r in conn.execute("SELECT id FROM feeds WHERE is_virtual = 0")
     ] == [kept]
@@ -82,7 +84,7 @@ def test_feed_whose_new_key_is_taken_is_deleted(conn):
 
 
 def test_dynamic_opml_mirror(conn):
-    config = make_config(dynamic_opml=[{"url": OPML_URL, "directory": "Mingei"}])
+    config = make_config(directories={"Mingei": [{"opml": OPML_URL}]})
     sync_config(conn, config)
     apply_opml(
         conn,
@@ -134,7 +136,7 @@ def test_apply_leaves_out_excluded_feeds(conn):
     assert len(feeds(conn)) == 2
     # Compared by url_key: the scheme and the case of the host do not matter.
     opml = make_config(
-        dynamic_opml=[{"url": OPML_URL, "exclude": ["http://X.example/feed"]}]
+        ungrouped=[{"opml": OPML_URL, "exclude": ["http://X.example/feed"]}]
     ).dynamic_opml[0]
     apply_opml(
         conn, OPML_URL, 1, "Mingei", fetched, "archived", excluded=opml.excluded_keys()
@@ -143,8 +145,8 @@ def test_apply_leaves_out_excluded_feeds(conn):
 
 
 def test_exclude_applies_at_startup(conn):
-    opml_cfg = {"url": OPML_URL, "directory": "Mingei"}
-    sync_config(conn, make_config(dynamic_opml=[opml_cfg]))
+    opml_cfg = {"opml": OPML_URL}
+    sync_config(conn, make_config(directories={"Mingei": [opml_cfg]}))
     apply_opml(
         conn,
         OPML_URL,
@@ -159,28 +161,30 @@ def test_exclude_applies_at_startup(conn):
     # Excluding with another scheme still matches, like any other URL comparison.
     sync_config(
         conn,
-        make_config(dynamic_opml=[{**opml_cfg, "exclude": ["http://X.example/feed"]}]),
+        make_config(
+            directories={"Mingei": [{**opml_cfg, "exclude": ["http://X.example/feed"]}]}
+        ),
     )
     assert feeds(conn) == {"https://y.example/feed": "Mingei"}
 
 
 def test_yaml_wins_over_exclude(conn):
-    opml_cfg = {
-        "url": OPML_URL,
-        "directory": "Mingei",
-        "exclude": ["https://x.example/feed"],
-    }
+    opml_cfg = {"opml": OPML_URL, "exclude": ["https://x.example/feed"]}
     sync_config(
         conn,
-        make_config(feeds=["https://x.example/feed"], dynamic_opml=[opml_cfg]),
+        make_config(
+            directories={"Mingei": [opml_cfg]}, ungrouped=["https://x.example/feed"]
+        ),
     )
     assert feeds(conn) == {"https://x.example/feed": None}
 
 
 def test_yaml_wins_and_keeps_feed(conn):
     config = make_config(
-        directories={"Mine": ["https://x.example/feed"]},
-        dynamic_opml=[{"url": OPML_URL, "directory": "Mingei"}],
+        directories={
+            "Mine": ["https://x.example/feed"],
+            "Mingei": [{"opml": OPML_URL}],
+        }
     )
     sync_config(conn, config)
     apply_opml(
@@ -218,8 +222,8 @@ def test_opml_only_feed_falls_back_when_yaml_removed(conn):
     sync_config(
         conn,
         make_config(
-            feeds=["https://x.example/feed"],
-            dynamic_opml=[{"url": OPML_URL, "directory": "M"}],
+            ungrouped=["https://x.example/feed"],
+            directories={"M": [{"opml": OPML_URL}]},
         ),
     )
     apply_opml(
@@ -232,16 +236,16 @@ def test_opml_only_feed_falls_back_when_yaml_removed(conn):
     )
     assert feeds(conn) == {"https://x.example/feed": None}
 
-    sync_config(conn, make_config(dynamic_opml=[{"url": OPML_URL, "directory": "M"}]))
+    sync_config(conn, make_config(directories={"M": [{"opml": OPML_URL}]}))
     assert feeds(conn) == {"http://x.example/feed": "M"}
 
 
 def test_earlier_opml_wins(conn):
     config = make_config(
-        dynamic_opml=[
-            {"url": OPML_URL, "directory": "First"},
-            {"url": OPML2_URL, "directory": "Second"},
-        ]
+        directories={
+            "First": [{"opml": OPML_URL}],
+            "Second": [{"opml": OPML2_URL}],
+        }
     )
     sync_config(conn, config)
     apply_opml(
@@ -267,9 +271,7 @@ def test_earlier_opml_wins(conn):
 def test_opml_removed_from_config_deletes_its_feeds(conn):
     sync_config(
         conn,
-        make_config(
-            feeds=["https://keep.example/feed"], dynamic_opml=[{"url": OPML_URL}]
-        ),
+        make_config(ungrouped=["https://keep.example/feed", {"opml": OPML_URL}]),
     )
     apply_opml(
         conn,
@@ -290,13 +292,13 @@ def test_opml_removed_from_config_deletes_its_feeds(conn):
         (feed_id,),
     )
 
-    sync_config(conn, make_config(feeds=["https://keep.example/feed"]))
+    sync_config(conn, make_config(ungrouped=["https://keep.example/feed"]))
     assert feeds(conn) == {"https://keep.example/feed": None}
     assert conn.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 0
 
 
 def test_opml_directory_change_in_config(conn):
-    sync_config(conn, make_config(dynamic_opml=[{"url": OPML_URL, "directory": "Old"}]))
+    sync_config(conn, make_config(directories={"Old": [{"opml": OPML_URL}]}))
     apply_opml(
         conn,
         OPML_URL,
@@ -305,7 +307,7 @@ def test_opml_directory_change_in_config(conn):
         [SourceFeed("https://x.example/feed", None, None)],
         "archived",
     )
-    sync_config(conn, make_config(dynamic_opml=[{"url": OPML_URL, "directory": "New"}]))
+    sync_config(conn, make_config(directories={"New": [{"opml": OPML_URL}]}))
     assert feeds(conn) == {"https://x.example/feed": "New"}
 
 
@@ -327,7 +329,8 @@ def archive_feed(conn):
 
 def test_starred_items_move_to_archive_feed(conn):
     sync_config(
-        conn, make_config(feeds=["https://a.example/feed", "https://b.example/feed"])
+        conn,
+        make_config(ungrouped=["https://a.example/feed", "https://b.example/feed"]),
     )
     add_item(conn, "https://a.example/feed", "same-key", saved=True)
     add_item(conn, "https://a.example/feed", "plain", saved=False)
@@ -358,9 +361,7 @@ def test_starred_items_move_to_archive_feed(conn):
 
 
 def test_starred_items_move_when_gone_from_opml(conn):
-    sync_config(
-        conn, make_config(dynamic_opml=[{"url": OPML_URL, "directory": "Mingei"}])
-    )
+    sync_config(conn, make_config(directories={"Mingei": [{"opml": OPML_URL}]}))
     apply_opml(
         conn,
         OPML_URL,
@@ -389,7 +390,7 @@ def test_starred_items_move_when_gone_from_opml(conn):
 
 
 def test_no_archive_feed_without_starred_items(conn):
-    sync_config(conn, make_config(feeds=["https://a.example/feed"]))
+    sync_config(conn, make_config(ungrouped=["https://a.example/feed"]))
     add_item(conn, "https://a.example/feed", "k", saved=False)
     sync_config(conn, make_config())
     assert archive_feed(conn) is None

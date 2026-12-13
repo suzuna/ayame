@@ -9,7 +9,7 @@ from tests.conftest import AUTH, make_config
 
 def test_same_feed_with_and_without_the_root_path_is_written_twice():
     with pytest.raises(ConfigError, match="written twice"):
-        make_config(feeds=["https://example.com", "http://example.com/"])
+        make_config(ungrouped=["https://example.com", "http://example.com/"])
 
 
 def test_defaults():
@@ -31,23 +31,74 @@ def test_feeds_and_directories():
         directories={
             "Tech": [{"url": "https://a.example/feed", "title": "A"}],
             "Tech/Python": ["https://p.example/rss"],
+            "Mingei": [
+                {"opml": "https://o.example/list.opml"},
+                "https://m.example/feed",
+            ],
         },
-        feeds=[{"url": "https://d.example/feed"}],
-        dynamic_opml=[{"url": "https://o.example/list.opml", "directory": "Mingei"}],
+        ungrouped=[{"url": "https://d.example/feed"}],
     )
     assert [(f.url, f.title, f.directory) for f in config.feeds] == [
         ("https://a.example/feed", "A", "Tech"),
         ("https://p.example/rss", None, "Tech/Python"),
+        ("https://m.example/feed", None, "Mingei"),
         ("https://d.example/feed", None, None),
     ]
-    assert config.dynamic_opml[0].directory == "Mingei"
+    assert [(o.url, o.directory) for o in config.dynamic_opml] == [
+        ("https://o.example/list.opml", "Mingei")
+    ]
+
+
+def test_dynamic_opml_order_is_directories_then_ungrouped():
+    config = make_config(
+        ungrouped=[{"opml": "https://o.example/u.opml"}],
+        directories={
+            "B": [{"opml": "https://o.example/b1.opml"}],
+            "A": [
+                {"opml": "https://o.example/a1.opml"},
+                {"opml": "https://o.example/a2.opml"},
+            ],
+        },
+    )
+    assert [(o.url, o.directory) for o in config.dynamic_opml] == [
+        ("https://o.example/b1.opml", "B"),
+        ("https://o.example/a1.opml", "A"),
+        ("https://o.example/a2.opml", "A"),
+        ("https://o.example/u.opml", None),
+    ]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        # url and opml together: neither a feed nor an OPML
+        {"ungrouped": [{"opml": "https://o.example/a", "url": "https://x.example/"}]},
+        {"ungrouped": [{"opml": "https://o.example/a", "title": "A"}]},
+        {"ungrouped": [{"opml": "not a url"}]},
+        {"directories": {"A": [{"opml": None}]}},
+        # The same OPML twice, even in two directories
+        {
+            "directories": {"A": [{"opml": "https://o.example/a"}]},
+            "ungrouped": [{"opml": "https://o.example/a"}],
+        },
+    ],
+)
+def test_invalid_opml_entry(raw):
+    with pytest.raises(ConfigError):
+        make_config(**raw)
+
+
+@pytest.mark.parametrize("key", ["feeds", "dynamic_opml"])
+def test_old_feed_keys_are_unknown(key):
+    with pytest.raises(ConfigError, match=f"unknown keys in top level: {key}"):
+        make_config(**{key: []})
 
 
 def test_duplicate_feed_is_an_error():
     with pytest.raises(ConfigError, match="twice"):
         make_config(
             directories={"A": ["http://x.example/feed"]},
-            feeds=["https://X.example/feed"],
+            ungrouped=["https://X.example/feed"],
         )
 
 
@@ -69,11 +120,11 @@ def test_initial_unread_days_null():
         {"crawl": {"max_skipped_runs": -1}},
         {"unknown": 1},
         {"crawl": {"typo": 1}},
-        {"feeds": [{"url": "ftp://x.example/feed"}]},
+        {"ungrouped": [{"url": "ftp://x.example/feed"}]},
         # A port that is not a number used to end in a traceback, not a ConfigError.
-        {"feeds": ["http://x.example:abc/feed"]},
-        {"feeds": ["http://[::1/feed"]},
-        {"dynamic_opml": [{"url": "http://x.example:abc/list.opml"}]},
+        {"ungrouped": ["http://x.example:abc/feed"]},
+        {"ungrouped": ["http://[::1/feed"]},
+        {"ungrouped": [{"opml": "http://x.example:abc/list.opml"}]},
         {"crawl": {"max_response_bytes": 0}},
         {"crawl": {"allow_private_addresses": "yes"}},
         {"favicon": {"max_bytes": 0}},
@@ -189,9 +240,9 @@ def test_schedule_that_never_runs_is_refused():
 
 def test_dynamic_opml_exclude():
     config = make_config(
-        dynamic_opml=[
+        ungrouped=[
             {
-                "url": "https://o.example/list.opml",
+                "opml": "https://o.example/list.opml",
                 "exclude": ["https://x.example/feed"],
             }
         ]
@@ -200,9 +251,7 @@ def test_dynamic_opml_exclude():
     assert opml.exclude == ("https://x.example/feed",)
     assert opml.excluded_keys() == {"x.example/feed"}
     assert (
-        make_config(dynamic_opml=[{"url": "https://o.example/a"}])
-        .dynamic_opml[0]
-        .exclude
+        make_config(ungrouped=[{"opml": "https://o.example/a"}]).dynamic_opml[0].exclude
         == ()
     )
 
@@ -210,7 +259,7 @@ def test_dynamic_opml_exclude():
 @pytest.mark.parametrize("exclude", ["https://x.example/feed", ["not a url"], [1]])
 def test_dynamic_opml_exclude_invalid(exclude):
     with pytest.raises(ConfigError, match="exclude"):
-        make_config(dynamic_opml=[{"url": "https://o.example/a", "exclude": exclude}])
+        make_config(ungrouped=[{"opml": "https://o.example/a", "exclude": exclude}])
 
 
 def test_rules():
@@ -309,7 +358,7 @@ def test_load_config_reads_settings_and_feeds(tmp_path):
     assert config.rules[0].directory == "Tech"
 
 
-@pytest.mark.parametrize("key", ["directories", "feeds", "dynamic_opml", "rules"])
+@pytest.mark.parametrize("key", ["directories", "ungrouped", "rules"])
 def test_load_config_rejects_feed_keys_in_config_file(tmp_path, key):
     with pytest.raises(ConfigError, match=f"{key} belongs in the feeds file"):
         load_config(*write_files(tmp_path, f"{key}: []\n", ""))

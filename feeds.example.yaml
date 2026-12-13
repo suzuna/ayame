@@ -2,25 +2,28 @@
 # Copy it to config/feeds.yaml, next to config/config.yaml.
 # Restart to apply changes.
 
-# Feeds listed by directory name. A feed belongs to one directory only.
-# Write a feed as its URL, or as a mapping with url when you set a title.
+# Subscriptions listed by directory name. A feed belongs to one directory only.
+# Each entry is one of:
+#   a URL: a feed
+#   a mapping with url (and title): a feed with a title of your own
+#   a mapping with opml (and exclude): a dynamic OPML. It is fetched at every
+#     crawl and mirrored: its feeds are put in this directory, and feeds removed
+#     from it are deleted (unless you also wrote them yourself)
+# A dynamic OPML and feeds of your own can share a directory.
 directories:
+  Shared:
+    - opml: https://example.net/subscriptions.opml
+      exclude: # feeds in this OPML not to subscribe to (optional)
+        - https://example.net/feed.xml
+    - https://example.net/other.xml # kept even after it leaves the OPML
   Tech:
     - https://example.com/feed.xml
     - url: https://example.com/other.xml
       title: Example # defaults to the feed's own title
 
-# Feeds without a directory
-feeds:
+# Feeds and dynamic OPML without a directory, written the same way
+ungrouped:
   - https://example.org/atom.xml
-
-# OPML files fetched periodically and mirrored.
-# Feeds removed from an OPML are deleted (unless also listed in directories / feeds).
-dynamic_opml:
-  - url: https://example.net/subscriptions.opml
-    directory: Shared # omit for no directory
-    exclude: # feeds in this OPML not to subscribe to (optional)
-      - https://example.net/feed.xml
 
 # Keyword rules (optional). Every key is required.
 # A rule matches when any of the keywords is contained in any of the fields.

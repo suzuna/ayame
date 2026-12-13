@@ -51,7 +51,7 @@ def test_yaml_fragment_is_valid_config():
             "Tech": [{"url": "https://a.example/feed", "title": "Blog A"}],
             "Tech/Python": [{"url": "https://p.example/rss", "title": "Py"}],
         },
-        "feeds": [{"url": "https://d.example/feed", "title": "Blog D"}],
+        "ungrouped": [{"url": "https://d.example/feed", "title": "Blog D"}],
     }
     config = parse_config(fragment)
     assert len(config.feeds) == 3
@@ -67,7 +67,7 @@ def test_yaml_fragment_without_titles():
             "Tech": ["https://a.example/feed"],
             "Tech/Python": ["https://p.example/rss"],
         },
-        "feeds": ["https://d.example/feed"],
+        "ungrouped": ["https://d.example/feed"],
     }
     config = parse_config(fragment)
     assert [(f.url, f.title, f.directory) for f in config.feeds] == [
@@ -80,7 +80,7 @@ def test_yaml_fragment_without_titles():
 def test_yaml_fragment_without_titles_quotes_urls():
     feeds = [OpmlFeed(url="https://a.example/feed?a=1#b: c", title="A", folders=())]
     fragment = yaml.safe_load(to_yaml_fragment(feeds, titles=False))
-    assert fragment == {"feeds": ["https://a.example/feed?a=1#b: c"]}
+    assert fragment == {"ungrouped": ["https://a.example/feed?a=1#b: c"]}
 
 
 def test_cli_import_opml_no_titles(tmp_path, capsys):
@@ -90,7 +90,7 @@ def test_cli_import_opml_no_titles(tmp_path, capsys):
     path.write_bytes(SAMPLE)
     assert main(["import-opml", "--no-titles", str(path)]) == 0
     out = capsys.readouterr().out
-    assert yaml.safe_load(out)["feeds"] == ["https://d.example/feed"]
+    assert yaml.safe_load(out)["ungrouped"] == ["https://d.example/feed"]
 
 
 @pytest.mark.parametrize("data", [b"not xml", b"<rss/>", b"<opml/>"])
@@ -132,7 +132,7 @@ def test_cli_import_opml_reports_invalid_opml(tmp_path, capsys):
 def test_export_roundtrip(conn):
     config = make_config(
         directories={"Tech": [{"url": "https://a.example/feed", "title": "A"}]},
-        feeds=["https://d.example/feed"],
+        ungrouped=["https://d.example/feed"],
     )
     sync_config(conn, config)
     text = export_opml(conn)

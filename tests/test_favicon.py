@@ -108,7 +108,7 @@ def test_favicon(conn):
         b'<html><head><link rel="shortcut icon" href="/static/i.png"></head></html>'
     )
     server.routes["https://s.example/static/i.png"] = png
-    crawler = make_crawler(conn, server, feeds=[FEED])
+    crawler = make_crawler(conn, server, ungrouped=[FEED])
     run(crawler.run())
     row = conn.execute("SELECT mime, data FROM favicons").fetchone()
     assert (row["mime"], row["data"]) == ("image/png", png)
@@ -124,7 +124,7 @@ def test_only_the_first_icon_links_of_a_page_are_tried(conn):
     server.routes[FEED] = rss([], link="https://s.example/")
     server.routes["https://s.example/"] = f"<html><head>{links}</head>".encode()
     server.routes["https://s.example/favicon.ico"] = PNG
-    crawler = make_crawler(conn, server, feeds=[FEED])
+    crawler = make_crawler(conn, server, ungrouped=[FEED])
     run(crawler.run())
     icons = [str(r.url) for r in server.requests[2:]]
     assert icons == [
@@ -147,7 +147,7 @@ def test_only_the_start_of_a_site_page_is_read(conn):
     server.routes[FEED] = rss([], link="https://s.example/")
     server.routes["https://s.example/"] = lambda r: httpx.Response(200, content=page())
     server.routes["https://s.example/i.png"] = PNG
-    crawler = make_crawler(conn, server, feeds=[FEED])
+    crawler = make_crawler(conn, server, ungrouped=[FEED])
     run(crawler.run())
     # 100 MB, more than max_response_bytes: its start is enough to find the icon.
     assert conn.execute("SELECT data FROM favicons").fetchone()["data"] == PNG
@@ -161,7 +161,7 @@ def test_icon_link_that_cannot_be_read_does_not_stop_the_others(conn, caplog):
         b'<link rel="icon" href="http://[::1/i.png"><link rel="icon" href="/i.png">'
     )
     server.routes["https://s.example/i.png"] = PNG
-    crawler = make_crawler(conn, server, feeds=[FEED])
+    crawler = make_crawler(conn, server, ungrouped=[FEED])
     run(crawler.run())
     assert conn.execute("SELECT data FROM favicons").fetchone()["data"] == PNG
     assert "unexpected error" not in caplog.text
@@ -176,7 +176,7 @@ def test_large_favicon_is_skipped(conn):
     )
     server.routes["https://s.example/big.png"] = b"\x89PNG\r\n\x1a\n" + b"0" * 100
     server.routes["https://s.example/favicon.ico"] = small
-    crawler = make_crawler(conn, server, feeds=[FEED], favicon={"max_bytes": 50})
+    crawler = make_crawler(conn, server, ungrouped=[FEED], favicon={"max_bytes": 50})
     run(crawler.run())
     assert conn.execute("SELECT data FROM favicons").fetchone()["data"] == small
 
@@ -202,7 +202,7 @@ def test_site_pages_do_not_pile_up_while_they_wait_to_be_parsed(conn, monkeypatc
 
     monkeypatch.setattr(ayame.favicon, "find_icon_links", slow_find)
     crawler = make_crawler(
-        conn, server, feeds=[s + "feed" for s in sites], crawl={"concurrency": 3}
+        conn, server, ungrouped=[s + "feed" for s in sites], crawl={"concurrency": 3}
     )
 
     async def crawl():

@@ -15,7 +15,7 @@ NOW = 1_800_000_000
 def app(tmp_path):
     config = make_config(
         directories={"Tech": ["https://a.example/feed"]},
-        feeds=["https://b.example/feed"],
+        ungrouped=["https://b.example/feed"],
         database={"path": str(tmp_path / "ayame.db")},
     )
     app = create_app(config, AUTH, start_scheduler=False)
@@ -334,7 +334,7 @@ def test_marking_a_feed_or_a_group_leaves_hidden_items_unread(client, app, targe
 def test_rules_are_applied_at_startup(tmp_path):
     db = {"path": str(tmp_path / "ayame.db")}
     app = create_app(
-        make_config(feeds=["https://b.example/feed"], database=db),
+        make_config(ungrouped=["https://b.example/feed"], database=db),
         AUTH,
         start_scheduler=False,
     )
@@ -349,7 +349,7 @@ def test_rules_are_applied_at_startup(tmp_path):
 
     rule = {"action": "hide", "scope": "all", "fields": ["title"], "keywords": ["pr"]}
     app = create_app(
-        make_config(feeds=["https://b.example/feed"], database=db, rules=[rule]),
+        make_config(ungrouped=["https://b.example/feed"], database=db, rules=[rule]),
         AUTH,
         start_scheduler=False,
     )

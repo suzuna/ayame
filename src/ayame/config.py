@@ -166,7 +166,7 @@ class Config:
 
 
 # Subscriptions live in the feeds file, everything else in the config file.
-FEED_KEYS = frozenset({"directories", "feeds", "dynamic_opml", "rules"})
+FEED_KEYS = frozenset({"directories", "ungrouped", "rules"})
 SETTINGS_KEYS = frozenset(
     {
         "crawl",
@@ -217,9 +217,12 @@ def parse_config(raw: Any) -> Config:
         raise ConfigError("config must be a mapping")
     _reject_unknown(raw, FEED_KEYS | SETTINGS_KEYS, "top level")
 
+    feeds, dynamic_opml = _parse_subscriptions(
+        raw.get("directories"), raw.get("ungrouped")
+    )
     config = Config(
-        feeds=_parse_feeds(raw.get("directories"), raw.get("feeds")),
-        dynamic_opml=_parse_dynamic_opml(raw.get("dynamic_opml")),
+        feeds=feeds,
+        dynamic_opml=dynamic_opml,
         rules=_parse_rules(raw.get("rules")),
         crawl=_section(CrawlConfig, raw.get("crawl"), "crawl"),
         items=_section(ItemsConfig, raw.get("items"), "items"),
@@ -270,71 +273,63 @@ def _parse_feed_item(raw: Any, directory: str | None, where: str) -> FeedEntry:
     return FeedEntry(url=url.strip(), title=title, directory=directory)
 
 
-def _parse_feeds(directories: Any, feeds: Any) -> tuple[FeedEntry, ...]:
-    result: list[FeedEntry] = []
+def _parse_opml_item(raw: dict, directory: str | None, where: str) -> DynamicOpml:
+    _reject_unknown(raw, {"opml", "exclude"}, where)
+    url = raw.get("opml")
+    exclude = raw.get("exclude") or []
+    if not isinstance(url, str) or not is_http_url(url):
+        raise ConfigError(f"{where}: invalid opml url: {url!r}")
+    if not isinstance(exclude, list) or not all(
+        isinstance(u, str) and is_http_url(u) for u in exclude
+    ):
+        raise ConfigError(f"{where}: exclude must be a list of feed urls: {url}")
+    return DynamicOpml(
+        url=url.strip(),
+        directory=directory,
+        exclude=tuple(u.strip() for u in exclude),
+    )
+
+
+def _parse_subscriptions(
+    directories: Any, ungrouped: Any
+) -> tuple[tuple[FeedEntry, ...], tuple[DynamicOpml, ...]]:
+    """Each list holds feeds (a URL, or a mapping with url) and dynamic OPML (a
+    mapping with opml). The OPML keep the order they are written in, directories
+    first, then ungrouped: it is their priority (see sync)."""
+    lists: list[tuple[str | None, Any, str]] = []
     if directories is not None:
         if not isinstance(directories, dict):
-            raise ConfigError(
-                "directories must be a mapping of directory name to feed list"
-            )
+            raise ConfigError("directories must be a mapping of directory name to list")
         for name, items in directories.items():
             if not isinstance(name, str) or not name.strip():
                 raise ConfigError(f"invalid directory name: {name!r}")
-            if not isinstance(items, list):
-                raise ConfigError(f"directories.{name} must be a list")
-            for item in items:
-                result.append(_parse_feed_item(item, name, f"directories.{name}"))
-    if feeds is not None:
-        if not isinstance(feeds, list):
-            raise ConfigError("feeds must be a list")
-        for item in feeds:
-            result.append(_parse_feed_item(item, None, "feeds"))
+            lists.append((name, items, f"directories.{name}"))
+    if ungrouped is not None:
+        lists.append((None, ungrouped, "ungrouped"))
+
+    feeds: list[FeedEntry] = []
+    opmls: list[DynamicOpml] = []
+    for directory, items, where in lists:
+        if not isinstance(items, list):
+            raise ConfigError(f"{where} must be a list")
+        for item in items:
+            if isinstance(item, dict) and "opml" in item:
+                opmls.append(_parse_opml_item(item, directory, where))
+            else:
+                feeds.append(_parse_feed_item(item, directory, where))
 
     seen: dict[str, FeedEntry] = {}
-    for entry in result:
+    for entry in feeds:
         key = url_key(entry.url)
         if key in seen:
             raise ConfigError(f"feed is written twice: {seen[key].url} and {entry.url}")
         seen[key] = entry
-    return tuple(result)
-
-
-def _parse_dynamic_opml(raw: Any) -> tuple[DynamicOpml, ...]:
-    if raw is None:
-        return ()
-    if not isinstance(raw, list):
-        raise ConfigError("dynamic_opml must be a list")
-    result: list[DynamicOpml] = []
-    seen: set[str] = set()
-    for item in raw:
-        if not isinstance(item, dict):
-            raise ConfigError("dynamic_opml: each entry must be a mapping with url")
-        _reject_unknown(item, {"url", "directory", "exclude"}, "dynamic_opml")
-        url, directory = item.get("url"), item.get("directory")
-        exclude = item.get("exclude") or []
-        if not isinstance(exclude, list) or not all(
-            isinstance(u, str) and is_http_url(u) for u in exclude
-        ):
-            raise ConfigError(
-                f"dynamic_opml: exclude must be a list of feed urls: {url}"
-            )
-        if not isinstance(url, str) or not is_http_url(url):
-            raise ConfigError(f"dynamic_opml: invalid url: {url!r}")
-        if directory is not None and (
-            not isinstance(directory, str) or not directory.strip()
-        ):
-            raise ConfigError(f"dynamic_opml: invalid directory: {directory!r}")
-        if url.strip() in seen:
-            raise ConfigError(f"dynamic_opml is written twice: {url}")
-        seen.add(url.strip())
-        result.append(
-            DynamicOpml(
-                url=url.strip(),
-                directory=directory,
-                exclude=tuple(u.strip() for u in exclude),
-            )
-        )
-    return tuple(result)
+    seen_opml: set[str] = set()
+    for opml in opmls:
+        if opml.url in seen_opml:
+            raise ConfigError(f"opml is written twice: {opml.url}")
+        seen_opml.add(opml.url)
+    return tuple(feeds), tuple(opmls)
 
 
 def _parse_rules(raw: Any) -> tuple[Rule, ...]:
