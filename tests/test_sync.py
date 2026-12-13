@@ -218,6 +218,47 @@ def test_yaml_wins_and_keeps_feed(conn):
     }
 
 
+def test_opml_and_own_feeds_share_a_directory(conn):
+    sync_config(
+        conn,
+        make_config(
+            directories={"Mingei": [{"opml": OPML_URL}, "https://mine.example/feed"]}
+        ),
+    )
+    apply_opml(
+        conn,
+        OPML_URL,
+        1,
+        "Mingei",
+        [
+            SourceFeed("https://x.example/feed", None, None),
+            SourceFeed("https://mine.example/feed", None, None),
+        ],
+        "archived",
+    )
+    assert [r["name"] for r in conn.execute("SELECT name FROM directories")] == [
+        "Mingei"
+    ]
+    assert feeds(conn) == {
+        "https://mine.example/feed": "Mingei",
+        "https://x.example/feed": "Mingei",
+    }
+
+    # The feed written by hand stays when it leaves the OPML.
+    apply_opml(
+        conn,
+        OPML_URL,
+        1,
+        "Mingei",
+        [SourceFeed("https://x.example/feed", None, None)],
+        "archived",
+    )
+    assert feeds(conn) == {
+        "https://mine.example/feed": "Mingei",
+        "https://x.example/feed": "Mingei",
+    }
+
+
 def test_opml_only_feed_falls_back_when_yaml_removed(conn):
     sync_config(
         conn,
