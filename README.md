@@ -40,6 +40,8 @@ cp config.example.yaml config/config.yaml
 cp feeds.example.yaml config/feeds.yaml
 ```
 
+Every setting in `config.yaml` is commented out and shows its default, so ayame runs with the defaults as copied. To change one, remove the leading `#` from its line and from its section line (e.g. `#crawl:`).
+
 Credentials are passed as environment variables, so neither file holds secrets. Put them in a `.env` file next to `compose.yaml` (or export them in your shell):
 
 ```sh
@@ -65,7 +67,7 @@ docker compose restart
 
 The configuration is split into two files in the same directory:
 
-- `config.yaml`: settings such as `crawl` and `retention`. See `config.example.yaml` for all options and their defaults.
+- `config.yaml`: settings such as `crawl` and `retention`. See `config.example.yaml` for all options and their defaults. Write only the ones you change: a setting you leave out (or commented out) takes the default of the version you run, so a later version can change it.
 - `feeds.yaml`: your subscriptions (`directories`, `ungrouped`) and keyword `rules`. See `feeds.example.yaml`.
 
 A long list of feeds does not bury the settings, and each change in git is either about your subscriptions or about the settings. `feeds.yaml` looks like this:

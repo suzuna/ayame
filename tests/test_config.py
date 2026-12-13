@@ -1,7 +1,9 @@
+import dataclasses
 import hashlib
 from pathlib import Path
 
 import pytest
+import yaml
 
 from ayame.config import ConfigError, load_auth, load_config, parse_config
 from tests.conftest import AUTH, make_config
@@ -180,23 +182,51 @@ def test_config_without_auth_is_valid():
     assert parse_config({}).feeds == ()
 
 
-def test_example_config_is_valid_and_matches_defaults():
-    root = Path(__file__).parent.parent
-    example = load_config(root / "config.example.yaml", root / "feeds.example.yaml")
+ROOT = Path(__file__).parent.parent
+SETTINGS_SECTIONS = (
+    "crawl",
+    "items",
+    "retention",
+    "archive",
+    "favicon",
+    "fever",
+    "server",
+    "database",
+    "log",
+)
+
+
+def test_example_config_as_copied_is_all_defaults():
+    example = load_config(ROOT / "config.example.yaml", ROOT / "feeds.example.yaml")
     assert example.feeds and example.dynamic_opml and example.rules
     defaults = make_config()
-    for section in (
-        "crawl",
-        "items",
-        "retention",
-        "archive",
-        "favicon",
-        "fever",
-        "server",
-        "database",
-        "log",
-    ):
+    for section in SETTINGS_SECTIONS:
         assert getattr(example, section) == getattr(defaults, section), section
+
+
+def test_example_config_uncommented_matches_defaults(tmp_path):
+    # Removing one "#" from every line turns on every setting; "##" comments stay
+    # comments. This keeps the values shown in the example equal to the defaults.
+    text = (ROOT / "config.example.yaml").read_text(encoding="utf-8")
+    uncommented = "".join(
+        line.removeprefix("#") for line in text.splitlines(keepends=True)
+    )
+    path = tmp_path / "config.yaml"
+    path.write_text(uncommented, encoding="utf-8")
+    example = load_config(path, ROOT / "feeds.example.yaml")
+    defaults = make_config()
+    for section in SETTINGS_SECTIONS:
+        value = getattr(example, section)
+        if section == "crawl":
+            # The default User-Agent is made from the version that runs.
+            value = dataclasses.replace(value, user_agent=defaults.crawl.user_agent)
+        assert value == getattr(defaults, section), section
+    # Every setting is really written, not left to the defaults.
+    raw = yaml.safe_load(uncommented)
+    assert set(raw) == set(SETTINGS_SECTIONS)
+    for section in SETTINGS_SECTIONS:
+        fields = type(getattr(defaults, section)).__dataclass_fields__
+        assert set(raw[section]) == set(fields), section
 
 
 def test_float_accepts_int():
