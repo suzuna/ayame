@@ -7,3 +7,5 @@ data/
 .env
 # Your own subscriptions. Keep them out of a public repository
 config/
+# Your own overrides of compose.yaml
+compose.override.yaml

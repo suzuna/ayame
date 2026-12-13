@@ -63,6 +63,19 @@ docker compose restart
 
 `compose.yaml` publishes the port on `127.0.0.1` only, so ayame cannot be reached from outside the host. Before you open it to the internet, read [Exposing ayame to the internet](#exposing-ayame-to-the-internet).
 
+To change the host port, the log size or other settings of `compose.yaml`, put them in a `compose.override.yaml` next to it. `docker compose` reads it together with `compose.yaml`, and git ignores it. A list such as `ports` is added to the one in `compose.yaml` unless you mark it with `!override` (Docker Compose 2.24 or later):
+
+```yaml
+services:
+  ayame:
+    ports: !override
+      - "127.0.0.1:8081:8080"
+    logging:
+      options:
+        max-size: "100m"
+        max-file: "10"
+```
+
 ## Configuration
 
 The configuration is split into two files in the same directory:
