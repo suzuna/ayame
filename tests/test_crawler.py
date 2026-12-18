@@ -442,6 +442,29 @@ def test_favicon_failure_waits_retry_days(conn):
     assert len(server.requests) > count + 2
 
 
+def test_favicon_is_not_looked_for_when_the_feed_failed(conn):
+    server = Server()  # the feed is a 404
+    crawler = make_crawler(conn, server, ungrouped=[FEED])
+    run(crawler.run())
+    assert [str(r.url) for r in server.requests] == [FEED]
+    row = conn.execute("SELECT favicon_checked_at FROM feeds").fetchone()
+    assert row["favicon_checked_at"] is None
+
+
+def test_favicon_is_looked_for_once_the_feed_is_fetched(conn):
+    server = Server()
+    clock = Clock(NOW)
+    crawler = make_crawler(
+        conn, server, clock=clock, ungrouped=[FEED], favicon={"retry_days": 7}
+    )
+    run(crawler.run())
+    server.routes[FEED] = rss([], link="https://s.example/")
+    server.routes["https://s.example/favicon.ico"] = PNG
+    clock.now = NOW + DAY  # well within retry_days
+    run(crawler.run())
+    assert conn.execute("SELECT COUNT(*) FROM favicons").fetchone()[0] == 1
+
+
 # --- stars ------------------------------------------------------------------
 
 
@@ -1131,10 +1154,12 @@ def test_parser_that_does_not_come_back_is_given_up(conn, monkeypatch, caplog):
     other, listed = "https://t.example/feed", "https://x.example/feed"
     server.routes[OPML_URL] = opml(f'<outline text="X" xmlUrl="{listed}"/>')
     server.routes[FEED] = rss([{"title": "a", "guid": "1"}])
-    server.routes[other] = rss([{"title": "b", "guid": "1"}])
+    server.routes[other] = rss([{"title": "b", "guid": "1"}], link="https://t.example/")
     server.routes[listed] = rss([{"title": "c", "guid": "1"}])
-    server.routes["https://s.example/"] = b'<link rel="icon" href="/i.png">'
-    server.routes["https://s.example/favicon.ico"] = PNG
+    # The site of the feed that is fetched: that of FEED, which fails, is not
+    # looked for.
+    server.routes["https://t.example/"] = b'<link rel="icon" href="/i.png">'
+    server.routes["https://t.example/favicon.ico"] = PNG
     go_on = threading.Event()
 
     def stuck(function, only=None):

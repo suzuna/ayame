@@ -388,10 +388,17 @@ class Crawler:
 
     async def refresh_favicons(self) -> None:
         retry_before = self.now() - int(self.config.favicon.retry_days * 86400)
+        # Every feed has just been crawled, so consecutive_failures = 0 means it
+        # was fetched in this run. A feed that failed, for whatever reason, has
+        # nothing to read, and its server may be down: looking for its icon
+        # would only wait on timeouts and retries while the crawl holds the lock.
+        # favicon_checked_at is left as it is, so the icon is looked for in the
+        # first run where the feed is fetched again.
         feeds = self.conn.execute(
             """
             SELECT id, url, site_url FROM feeds
             WHERE is_virtual = 0
+              AND consecutive_failures = 0
               AND id NOT IN (SELECT feed_id FROM favicons)
               AND (favicon_checked_at IS NULL OR favicon_checked_at < ?)
             """,
