@@ -201,6 +201,15 @@ def _archive_feed_id(conn: sqlite3.Connection, title: str) -> int:
 
 
 def _cleanup(conn: sqlite3.Connection, archive_feed_title: str) -> None:
+    """Bring the feeds and directories in line with the sources."""
+    _delete_orphans(conn, archive_feed_title)
+    _apply_winners(conn)
+    _delete_empty_directories(conn)
+
+
+def _delete_orphans(conn: sqlite3.Connection, archive_feed_title: str) -> None:
+    """Delete the feeds no source lists, after moving their starred items to
+    the archive feed."""
     orphans = conn.execute(
         "SELECT id, url FROM feeds WHERE is_virtual = 0 AND id NOT IN (SELECT feed_id FROM feed_sources)"
     ).fetchall()
@@ -225,6 +234,10 @@ def _cleanup(conn: sqlite3.Connection, archive_feed_title: str) -> None:
         log.info("feed deleted: no source left", extra=fields(url=row["url"]))
         conn.execute("DELETE FROM feeds WHERE id = ?", (row["id"],))
 
+
+def _apply_winners(conn: sqlite3.Connection) -> None:
+    """Give every feed the URL, title and directory of its source with the
+    smallest priority, creating the directory if needed."""
     sources_by_feed: dict[int, list[sqlite3.Row]] = {}
     for row in conn.execute(
         "SELECT * FROM feed_sources ORDER BY feed_id, priority, source"
@@ -278,6 +291,8 @@ def _cleanup(conn: sqlite3.Connection, archive_feed_title: str) -> None:
                 (winner["title"], directory_id, feed_id),
             )
 
+
+def _delete_empty_directories(conn: sqlite3.Connection) -> None:
     conn.execute(
         "DELETE FROM directories WHERE id NOT IN (SELECT directory_id FROM feeds WHERE directory_id IS NOT NULL)"
     )
