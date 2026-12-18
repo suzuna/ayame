@@ -8,7 +8,6 @@ import base64
 import hmac
 import json
 import logging
-import re
 import sqlite3
 import time
 from collections.abc import Callable
@@ -19,7 +18,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 
 from ayame.config import AuthConfig, Config
 from ayame.db import IN_IDS, LAST_REFRESHED_KEY, get_meta
-from ayame.limits import TooLarge, declares_more_than, read_limited
+from ayame.limits import TooLarge, declares_more_than, is_ascii_digits, read_limited
 from ayame.logutil import fields
 from ayame.rules import RuleSet, recompute_hidden_items
 
@@ -28,17 +27,16 @@ log = logging.getLogger(__name__)
 API_VERSION = 3
 ITEMS_LIMIT = 50
 ALL_ITEMS_GROUP = 0
-
-
-# ASCII digits only: str.isdigit() also accepts "²" and "１", which int() either
-# refuses or reads as another number. 19 digits are enough for any SQLite integer.
-_INT = re.compile(r"-?[0-9]{1,19}")
 SQLITE_INT_MAX = 2**63 - 1
 
 
 def _int(value: str | None) -> int | None:
     """An integer SQLite can hold, or None for anything else."""
-    if value is None or not _INT.fullmatch(value.strip()):
+    if value is None:
+        return None
+    digits = value.strip().removeprefix("-")
+    # 19 digits are enough for any SQLite integer, and keep int() quick.
+    if not (is_ascii_digits(digits) and len(digits) <= 19):
         return None
     number = int(value)
     return number if -SQLITE_INT_MAX - 1 <= number <= SQLITE_INT_MAX else None

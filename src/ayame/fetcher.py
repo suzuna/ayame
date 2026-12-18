@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from ayame.config import CrawlConfig
-from ayame.limits import TooLarge, declares_more_than, read_limited
+from ayame.limits import TooLarge, declares_more_than, is_ascii_digits, read_limited
 from ayame.logutil import fields
 
 log = logging.getLogger(__name__)
@@ -104,8 +104,7 @@ def parse_retry_after(value: str | None, now: float) -> float | None:
     if not value:
         return None
     value = value.strip()
-    # ASCII digits only: str.isdigit() also accepts "²", which float() refuses.
-    if value.isascii() and value.isdigit():
+    if is_ascii_digits(value):
         return float(value)
     try:
         when = email.utils.parsedate_to_datetime(value)

@@ -37,11 +37,19 @@ async def parse_in_thread[T](function: Callable[..., T], *args: object) -> T:
         raise TooSlow(f"not parsed in {timeout:g} seconds") from e
 
 
+def is_ascii_digits(value: str) -> bool:
+    """True if `value` is one or more of 0-9.
+
+    str.isdigit() alone also accepts "²" and "１", which int() and float()
+    either refuse or read as another number.
+    """
+    return value.isascii() and value.isdigit()
+
+
 def declares_more_than(content_length: str | None, limit: int) -> bool:
     """True if a Content-Length header announces more than `limit` bytes."""
     declared = content_length or ""
-    # ASCII digits only: str.isdigit() also accepts "²", which int() refuses.
-    if not (declared.isascii() and declared.isdigit()):
+    if not is_ascii_digits(declared):
         return False
     # More than 19 digits does not fit in 64 bits (and int() refuses huge ones).
     return len(declared) > 19 or int(declared) > limit
