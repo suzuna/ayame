@@ -1,6 +1,12 @@
 import sqlite3
 
-from ayame.rules import RuleSet, normalize, recompute_hidden, unmatched_scopes
+from ayame.rules import (
+    RuleSet,
+    normalize,
+    recompute_hidden,
+    recompute_hidden_items,
+    unmatched_scopes,
+)
 from ayame.sync import sync_config
 from tests.conftest import make_config
 
@@ -120,6 +126,22 @@ def test_recompute_hidden(conn):
     conn.execute("UPDATE items SET is_saved = 0 WHERE title = 'PR saved'")
     recompute_hidden(conn, rules(rule(scope={"directory": "News"})))
     assert hidden(conn) == {"PR a", "PR saved"}
+
+
+def test_recompute_hidden_of_some_feeds_or_items(conn):
+    ids = setup_db(conn)
+    assert recompute_hidden(conn, rules(rule()), [ids[B]]) == 1
+    assert hidden(conn) == {"PR b"}
+    item = conn.execute("SELECT id FROM items WHERE title = 'PR a'").fetchone()["id"]
+    assert recompute_hidden_items(conn, rules(rule()), [item]) == 1
+    assert hidden(conn) == {"PR a", "PR b"}
+
+    # Without hide rules, only the items of these feeds are shown again.
+    assert recompute_hidden(conn, rules(), [ids[A]]) == 1
+    assert hidden(conn) == {"PR b"}
+    assert recompute_hidden(conn, rules(), []) == 0
+    assert recompute_hidden(conn, rules(rule()), []) == 0
+    assert hidden(conn) == {"PR b"}
 
 
 def test_recompute_hidden_without_hide_rules_reads_no_item(conn):

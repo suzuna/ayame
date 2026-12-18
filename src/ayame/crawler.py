@@ -99,16 +99,24 @@ class Crawler:
             return False
         async with self._lock:
             started = time.monotonic()
+            directories = self._directories()
             await self.refresh_dynamic_opml()
+            # Dynamic OPML may have moved feeds between directories, and rule
+            # scopes may name directories. Items are hidden when stored, and
+            # starring is handled by the Fever API, so only these feeds are left.
+            moved = {
+                feed_id
+                for feed_id, directory in self._directories().items()
+                if feed_id in directories and directories[feed_id] != directory
+            }
             feeds = self.conn.execute(
                 "SELECT id, url, etag, last_modified FROM feeds WHERE is_virtual = 0"
             ).fetchall()
             log.info("crawl started", extra=fields(feeds=len(feeds)))
             results = await asyncio.gather(*(self.crawl_feed(f) for f in feeds))
             deleted = self.apply_retention()
-            # Dynamic OPML may have moved feeds between directories, and the user
-            # may have unstarred items, so hiding is computed again for every item.
-            recompute_hidden(self.conn, self.rules)
+            if moved:
+                recompute_hidden(self.conn, self.rules, moved)
             self._check_scopes()
             if self.config.favicon.enabled:
                 await self.refresh_favicons()
@@ -127,6 +135,16 @@ class Crawler:
                 ),
             )
             return True
+
+    def _directories(self) -> dict[int, str | None]:
+        """The directory name of every feed."""
+        return {
+            row["id"]: row["name"]
+            for row in self.conn.execute(
+                "SELECT f.id, d.name FROM feeds f"
+                " LEFT JOIN directories d ON d.id = f.directory_id"
+            )
+        }
 
     def _check_scopes(self) -> None:
         """Warn once, after the first crawl has loaded the dynamic OPML feeds."""

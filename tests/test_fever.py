@@ -331,6 +331,36 @@ def test_marking_a_feed_or_a_group_leaves_hidden_items_unread(client, app, targe
     assert (row["is_read"], row["read_at"]) == (0, None)
 
 
+def test_unstarring_hides_at_once_and_starring_shows(tmp_path):
+    rule = {"action": "hide", "scope": "all", "match": {"title": ["pr"]}}
+    app = create_app(
+        make_config(
+            ungrouped=["https://b.example/feed"],
+            database={"path": str(tmp_path / "ayame.db")},
+            rules=[rule],
+        ),
+        AUTH,
+        start_scheduler=False,
+    )
+    conn = app.state.conn
+    feed_id = conn.execute("SELECT id FROM feeds").fetchone()["id"]
+    conn.executemany(
+        "INSERT INTO items (feed_id, dedup_key, title, is_saved, is_hidden, published_at, fetched_at, last_seen_seq) "
+        "VALUES (?, ?, ?, ?, ?, 0, 0, 1)",
+        [
+            (feed_id, "k1", "PR starred", 1, 0),
+            (feed_id, "k2", "plain", 1, 0),
+            (feed_id, "k3", "PR hidden", 0, 1),
+        ],
+    )
+    with TestClient(app) as c:
+        api(c, mark="item", **{"as": "unsaved"}, with_ids="1,2")
+        assert [i["id"] for i in api(c, "items")["items"]] == [2]
+        # The client never shows a hidden item, but may still send its id.
+        api(c, mark="item", **{"as": "saved"}, id="3")
+        assert [i["id"] for i in api(c, "items")["items"]] == [2, 3]
+
+
 def test_rules_are_applied_at_startup(tmp_path):
     db = {"path": str(tmp_path / "ayame.db")}
     app = create_app(

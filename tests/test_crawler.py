@@ -807,6 +807,37 @@ def test_hide_rule_follows_dynamic_opml_directory(conn):
     assert [r["is_hidden"] for r in items(conn)] == [1]
 
 
+def test_hiding_follows_a_feed_that_dynamic_opml_moves(conn):
+    other_opml = "https://o.example/other.opml"
+    x, y = "https://x.example/feed", "https://y.example/feed"
+    server = Server()
+    server.routes[OPML_URL] = opml(
+        f'<outline text="X" xmlUrl="{x}"/><outline text="Y" xmlUrl="{y}"/>'
+    )
+    server.routes[other_opml] = opml(f'<outline text="X" xmlUrl="{x}"/>')
+    server.routes[x] = rss([{"title": "PR x", "guid": "1"}])
+    server.routes[y] = rss([{"title": "PR y", "guid": "1"}])
+    crawler = make_crawler(
+        conn,
+        server,
+        # Shared comes first, so it decides the directory of x while it lists x.
+        directories={"Shared": [{"opml": OPML_URL}], "Other": [{"opml": other_opml}]},
+        rules=[keyword_rule("hide", ["PR"], scope={"directory": "Shared"})],
+        favicon={"enabled": False},
+    )
+    run(crawler.run())
+    assert {r["title"]: r["is_hidden"] for r in items(conn)} == {"PR x": 1, "PR y": 1}
+
+    # The feeds fail from now on, so their items are not stored again: only the
+    # recompute after the crawl can change them.
+    del server.routes[x], server.routes[y]
+    # Not a state the rules give: it shows that the items of y are not looked at.
+    conn.execute("UPDATE items SET is_hidden = 0 WHERE title = 'PR y'")
+    server.routes[OPML_URL] = opml(f'<outline text="Y" xmlUrl="{y}"/>')
+    run(crawler.run())
+    assert {r["title"]: r["is_hidden"] for r in items(conn)} == {"PR x": 0, "PR y": 0}
+
+
 def test_rule_scope_without_feed_is_warned_once(conn, caplog):
     server = Server()
     server.routes[FEED] = rss([])

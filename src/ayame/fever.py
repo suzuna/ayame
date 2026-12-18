@@ -18,9 +18,10 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 
 from ayame.config import AuthConfig, Config
-from ayame.db import LAST_REFRESHED_KEY, get_meta
+from ayame.db import IN_IDS, LAST_REFRESHED_KEY, get_meta
 from ayame.limits import TooLarge, declares_more_than, read_limited
 from ayame.logutil import fields
+from ayame.rules import RuleSet, recompute_hidden_items
 
 log = logging.getLogger(__name__)
 
@@ -33,11 +34,6 @@ ALL_ITEMS_GROUP = 0
 # refuses or reads as another number. 19 digits are enough for any SQLite integer.
 _INT = re.compile(r"-?[0-9]{1,19}")
 SQLITE_INT_MAX = 2**63 - 1
-
-# "column IN (ids)", with the ids bound as one JSON array. The client decides
-# how many it sends, and SQLite limits the variables of a statement: one "?"
-# for each id fails with "too many SQL variables" on a long list.
-IN_IDS = "IN (SELECT value FROM json_each(?))"
 
 
 def _int(value: str | None) -> int | None:
@@ -86,6 +82,7 @@ class FeverApi:
     ):
         self.conn = conn
         self.config = config
+        self.rules = RuleSet(config.rules)
         self.clock = clock
         self.api_key = auth.api_key
 
@@ -286,11 +283,19 @@ class FeverApi:
                     f"UPDATE items SET is_read = 0, read_at = NULL WHERE id {IN_IDS}",
                     (json.dumps(ids),),
                 )
-        elif kind == "item" and state in ("saved", "unsaved") and ids:
+        elif kind == "item" and state == "saved" and ids:
+            # Starred items are never hidden.
             self.conn.execute(
-                f"UPDATE items SET is_saved = ? WHERE id {IN_IDS}",
-                (int(state == "saved"), json.dumps(ids)),
+                f"UPDATE items SET is_saved = 1, is_hidden = 0 WHERE id {IN_IDS}",
+                (json.dumps(ids),),
             )
+        elif kind == "item" and state == "unsaved" and ids:
+            self.conn.execute(
+                f"UPDATE items SET is_saved = 0 WHERE id {IN_IDS}",
+                (json.dumps(ids),),
+            )
+            # Now the rules apply to them: an item a rule hides goes away now.
+            recompute_hidden_items(self.conn, self.rules, ids)
         elif kind in ("feed", "group") and state == "read" and ids:
             target = ids[0]
             # Hidden items are not shown to the client: it has not read them.

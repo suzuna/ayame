@@ -1,17 +1,21 @@
 """Keyword rules: mark items as read on arrival, or hide them from the Fever API.
 
 A read rule applies only when an item is first stored, so an item the user marks
-unread again stays unread. Hiding depends only on the rules, so it is computed
-again for every item at startup and after every crawl: removing a rule shows
-its items again. Starred items are never hidden.
+unread again stays unread. Hiding depends on the rules, so it is computed again
+for every item at startup: removing a rule shows its items again. It is also
+decided when an item is stored, for the items of a feed that changed directory
+in a crawl, and when an item is starred or unstarred. Starred items are never
+hidden.
 """
 
+import json
 import sqlite3
 import unicodedata
+from collections.abc import Collection
 from dataclasses import dataclass
 
 from ayame.config import Rule
-from ayame.db import transaction
+from ayame.db import IN_IDS, transaction
 from ayame.urlkey import url_key
 
 
@@ -78,23 +82,46 @@ class RuleSet:
         return self.for_feed(row["url_key"], row["directory"])
 
 
-def recompute_hidden(conn: sqlite3.Connection, rules: RuleSet) -> int:
-    """Set is_hidden of every item from the rules. Returns how many changed."""
+def recompute_hidden(
+    conn: sqlite3.Connection,
+    rules: RuleSet,
+    feed_ids: Collection[int] | None = None,
+) -> int:
+    """Set is_hidden from the rules, of every item or only of the items of
+    `feed_ids`. Returns how many changed."""
+    if feed_ids is None:
+        return _recompute(conn, rules, "", ())
+    return _recompute(conn, rules, f"feed_id {IN_IDS}", (json.dumps(sorted(feed_ids)),))
+
+
+def recompute_hidden_items(
+    conn: sqlite3.Connection, rules: RuleSet, item_ids: Collection[int]
+) -> int:
+    """Set is_hidden from the rules of the items `item_ids` only. Returns how
+    many changed."""
+    return _recompute(conn, rules, f"id {IN_IDS}", (json.dumps(sorted(item_ids)),))
+
+
+def _recompute(
+    conn: sqlite3.Connection, rules: RuleSet, where: str, args: tuple
+) -> int:
+    """`where` is a condition on the columns of items, or "" for every item."""
     if not rules.has_hide_rules:
         # Nothing can match: no item is read, however many there are.
-        return conn.execute(
-            "UPDATE items SET is_hidden = 0 WHERE is_hidden = 1"
-        ).rowcount
+        sql = "UPDATE items SET is_hidden = 0 WHERE is_hidden = 1"
+        return conn.execute(f"{sql} AND {where}" if where else sql, args).rowcount
     with transaction(conn):
         # Read one by one, not all into memory: the items are many, the changes few.
         rows = conn.execute(
-            """
+            f"""
             SELECT i.id, i.title, i.url, i.is_saved, i.is_hidden,
                    f.url_key, d.name AS directory
             FROM items i
             JOIN feeds f ON f.id = i.feed_id
             LEFT JOIN directories d ON d.id = f.directory_id
-            """
+            {"WHERE i." + where if where else ""}
+            """,
+            args,
         )
         changes = []
         for r in rows:

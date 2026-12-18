@@ -119,6 +119,12 @@ class transaction:
             self.conn.execute("ROLLBACK")
 
 
+# "column IN (ids)", with the ids bound as one JSON array. A client of the Fever
+# API decides how many it sends, and SQLite limits the variables of a statement:
+# one "?" for each id fails with "too many SQL variables" on a long list.
+IN_IDS = "IN (SELECT value FROM json_each(?))"
+
+
 # The meta key for when the last crawl finished. Written by the crawler, and
 # given to clients by the Fever API.
 LAST_REFRESHED_KEY = "last_refreshed_on_time"
