@@ -6,9 +6,11 @@ import pytest
 from starlette.testclient import TestClient
 
 import ayame.app
+import ayame.cron
 import ayame.scheduler
 from ayame.app import create_app
-from ayame.scheduler import next_run, run_scheduler
+from ayame.cron import next_run
+from ayame.scheduler import run_scheduler
 from tests.conftest import AUTH, make_config
 
 
@@ -29,7 +31,9 @@ def fast_clock(monkeypatch):
         await real_sleep(0)
         clock["now"] += timedelta(seconds=max(seconds - 0.001, 0.0005))
 
+    # Both: the scheduler waits until now, and next_run counts from now.
     monkeypatch.setattr(ayame.scheduler, "datetime", FakeDatetime)
+    monkeypatch.setattr(ayame.cron, "datetime", FakeDatetime)
     monkeypatch.setattr(ayame.scheduler.asyncio, "sleep", early_sleep)
     return clock, real_sleep
 

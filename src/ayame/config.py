@@ -13,7 +13,7 @@ import yaml
 from croniter import croniter
 
 from ayame import PROJECT_URL, __version__
-from ayame.scheduler import next_run
+from ayame.cron import next_run
 from ayame.urlkey import is_http_url, url_key
 
 EMAIL_ENV = "AYAME_EMAIL"

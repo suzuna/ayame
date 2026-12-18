@@ -4,19 +4,11 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime
-from zoneinfo import ZoneInfo
 
-from croniter import croniter
-
+from ayame.cron import next_run
 from ayame.logutil import fields
 
 log = logging.getLogger(__name__)
-
-
-def next_run(schedule: str, timezone: str, now: datetime | None = None) -> datetime:
-    tz = ZoneInfo(timezone)
-    base = (now or datetime.now(tz)).astimezone(tz)
-    return croniter(schedule, base).get_next(datetime)
 
 
 async def run_scheduler(
