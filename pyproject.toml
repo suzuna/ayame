@@ -10,10 +10,10 @@ dependencies = [
     "croniter>=7.0.0",
     "feedparser>=6.0.14",
     "httpx>=0.29.0",
-    "pyyaml>=6.0.4",
-    "starlette>=1.10.0",
+    "pyyaml>=6.0.5",
+    "starlette>=1.11.2",
     "tzdata>=2026.6",
-    "uvicorn>=0.56.0",
+    "uvicorn>=0.58.0",
 ]
 
 [project.scripts]
@@ -29,7 +29,7 @@ testpaths = ["tests"]
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
-    "ruff>=0.17.6",
+    "ruff>=0.17.8",
 ]
 
 [tool.ruff]
