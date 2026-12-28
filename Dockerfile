@@ -1,6 +1,9 @@
-FROM python:3.15-slim-trixie
+# Dependabot reads only FROM lines, so uv has one too.
+FROM ghcr.io/astral-sh/uv:0.13.17 AS uv
 
-COPY --from=ghcr.io/astral-sh/uv:0.13 /uv /bin/uv
+FROM python:3.15.3-slim-trixie
+
+COPY --from=uv /uv /bin/uv
 
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
